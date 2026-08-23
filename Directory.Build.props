@@ -1,0 +1,32 @@
+<Project>
+  <PropertyGroup>
+    <TargetFramework>net8.0</TargetFramework>
+    <LangVersion>latest</LangVersion>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <Authors>Two Fat Monkeys</Authors>
+    <Company>Two Fat Monkeys</Company>
+    <Copyright>Copyright (c) 2026 Two Fat Monkeys</Copyright>
+    <!-- 1.YY.DDD.N - major . 2-digit year . day-of-year . revision. AssemblyVersion is the single
+         source of truth; FileVersion and the package version derive from it, and CI reads it via
+         MSBuild evaluation. -->
+    <AssemblyVersion>1.26.236.2</AssemblyVersion>
+    <FileVersion>$(AssemblyVersion)</FileVersion>
+    <VersionPrefix>$(AssemblyVersion)</VersionPrefix>
+    <RepositoryUrl>https://github.com/twofatmonkeys/TFM.Barcodes</RepositoryUrl>
+    <RepositoryType>git</RepositoryType>
+    <PublishRepositoryUrl>true</PublishRepositoryUrl>
+    <EmbedUntrackedSources>true</EmbedUntrackedSources>
+    <DebugType>embedded</DebugType>
+    <PackageReadmeFile>README.md</PackageReadmeFile>
+    <PackageLicenseFile>LICENSE.txt</PackageLicenseFile>
+    <PackageIcon>icon.png</PackageIcon>
+    <PackageProjectUrl>https://github.com/twofatmonkeys/TFM.Barcodes</PackageProjectUrl>
+    <PackageOutputPath>$(MSBuildThisFileDirectory)nuget\</PackageOutputPath>
+  </PropertyGroup>
+  <ItemGroup>
+    <None Include="$(MSBuildThisFileDirectory)images\icon.png" Pack="true" PackagePath="\" Visible="false" />
+    <None Include="$(MSBuildThisFileDirectory)LICENSE.txt" Pack="true" PackagePath="\" Visible="false" />
+    <None Include="$(MSBuildThisFileDirectory)README.md" Pack="true" PackagePath="\" Visible="false" />
+  </ItemGroup>
+</Project>

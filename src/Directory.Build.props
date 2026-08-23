@@ -1,0 +1,14 @@
+<Project>
+  <!-- Chain up to the repo-root props for the shared TFM metadata and version. -->
+  <Import Project="$([MSBuild]::GetPathOfFileAbove('Directory.Build.props', '$(MSBuildThisFileDirectory)..'))" />
+
+  <!-- Packing concerns that apply only to the shipping package, not tests. -->
+  <PropertyGroup>
+    <GenerateDocumentationFile>true</GenerateDocumentationFile>
+    <NoWarn>$(NoWarn);CS1591</NoWarn>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="TFM.Barcodes.Tests" />
+  </ItemGroup>
+</Project>

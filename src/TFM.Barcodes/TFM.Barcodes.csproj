@@ -1,0 +1,11 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <PackageId>TFM.Barcodes</PackageId>
+    <Title>TFM.Barcodes</Title>
+    <RootNamespace>TFM.Barcodes</RootNamespace>
+    <Description>Barcode encoding for .NET with no dependencies: Code 128, Code 39, Code 93, EAN-13/8, UPC-A/E, Interleaved 2 of 5, ITF-14, Codabar and QR, plus SVG and PNG writers.</Description>
+    <PackageTags>barcode;qr;qrcode;code128;ean;upc;svg;png;tfm</PackageTags>
+  </PropertyGroup>
+
+</Project>

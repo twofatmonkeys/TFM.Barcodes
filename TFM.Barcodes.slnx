@@ -1,0 +1,13 @@
+<Solution>
+  <Folder Name="/Solution Items/">
+    <File Path=".editorconfig" />
+    <File Path=".github/workflows/tag-and-release.yml" />
+    <File Path="Directory.Build.props" />
+    <File Path="global.json" />
+    <File Path="images/icon.png" />
+    <File Path="LICENSE.txt" />
+    <File Path="README.md" />
+  </Folder>
+  <Project Path="src/TFM.Barcodes/TFM.Barcodes.csproj" />
+  <Project Path="tests/TFM.Barcodes.Tests/TFM.Barcodes.Tests.csproj" />
+</Solution>

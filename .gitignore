@@ -1,0 +1,5 @@
+[Bb]in/
+[Oo]bj/
+nuget/
+.vs/
+*.user

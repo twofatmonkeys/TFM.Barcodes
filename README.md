@@ -1,0 +1,146 @@
+# TFM.Barcodes
+
+Barcode encoding for .NET with **no dependencies at all**. Code 128, Code 39, Code 93, EAN-13,
+EAN-8, UPC-A, UPC-E, Interleaved 2 of 5, ITF-14, Codabar and QR, plus SVG and PNG writers.
+
+```csharp
+var pattern = Barcode.Encode("GC-ABCDEF", BarcodeSymbology.Code128);
+
+string svg   = BarcodeSvgWriter.Write(pattern);   // vector, best for print
+byte[] png   = BarcodePngWriter.Write(pattern);   // raster, 1-bit paletted
+```
+
+## Installation
+
+```bash
+dotnet add package TFM.Barcodes
+```
+
+Published to GitHub Packages at `https://nuget.pkg.github.com/twofatmonkeys/index.json`; configure
+that source (with `GITHUB_USER` / `GITHUB_TOKEN` in the environment) before restoring. This repo's
+[nuget.config](nuget.config) is the reference.
+
+Targets .NET 8.0. No package references - not a short list, an empty one. (The test project
+references ZXing.Net for cross-verification; the shipped package references nothing.)
+
+## Symbologies
+
+| `BarcodeSymbology` | Accepts | Captioned by default |
+|---|---|---|
+| `Code128` | Any ASCII. Auto-switches subsets A, B and C | no |
+| `Code39` | `0-9 A-Z - . $ / + %` and space. Folds lowercase up | no |
+| `Code93` | Same set as Code 39, denser, two mandatory check characters | no |
+| `Ean13` | 13 digits, or 12 to have the check digit calculated | yes |
+| `Ean8` | 8 digits, or 7 | yes |
+| `UpcA` | 12 digits, or 11 | yes |
+| `UpcE` | 6, 7 or 8 digits; expands to its UPC-A to check | yes |
+| `Itf` | Digits, any even count (odd is left-padded with a zero) | no |
+| `Itf14` | 14 digits, or 13 | yes |
+| `Codabar` | `0-9 - $ : / . +`, wrapped in A-D start/stop | no |
+| `Qr` | Any text. Picks numeric, alphanumeric or byte mode automatically | no |
+
+A value that is not valid for its symbology throws `BarcodeException`, and the message names the
+rule that rejected it (`Ean13 check digit is wrong for '5901234123456': expected 7, got 6.`). Use
+`Barcode.TryEncode` where a bad value is an expected outcome rather than a defect.
+
+## The pattern
+
+`Barcode.Encode` returns a `BarcodePattern` - a grid of dark and light modules, plus what a renderer
+needs to place it:
+
+```csharp
+pattern.ModuleCount        // columns, EXCLUDING quiet zones
+pattern.RowCount           // rows, 1 for a linear symbology
+pattern[column, row]       // true where the module is dark
+pattern.QuietZoneModules   // clear space each side, which the renderer adds
+pattern.Caption            // "5 901234 123457", or null
+pattern.Value              // the value as encoded, check digit and all
+```
+
+**The grid excludes quiet zones.** Double-counting them makes the symbol too wide; leaving them off
+makes it unscannable. The renderer adds `QuietZoneModules` on every side.
+
+Drawing a pattern yourself is the expected path for anything with its own graphics stack - it is
+about fifteen lines:
+
+```csharp
+for (var row = 0; row < pattern.RowCount; row++)
+for (var col = 0; col < pattern.ModuleCount; col++)
+    if (pattern[col, row])
+        canvas.FillRect(col * module, row * module, module, module);
+```
+
+## Options
+
+```csharp
+Barcode.Encode(value, symbology, new BarcodeOptions
+{
+    IncludeCaption    = true,   // null follows the symbology's own convention
+    QuietZoneModules  = 12,     // null uses the specified minimum
+    AppendChecksum    = true,   // Code 39 / ITF optional check character
+    QrErrorCorrection = QrErrorCorrection.H,
+    QrVersion         = 4,      // null picks the smallest that fits
+});
+```
+
+## Writing images
+
+```csharp
+var options = new BarcodeRenderOptions
+{
+    ModuleSize       = 3,          // device units per module - the X-dimension
+    BarHeight        = 60,         // linear only; matrix symbols are square
+    IncludeQuietZone = true,
+    IncludeCaption   = true,
+    Foreground       = "#000000",
+    Background       = "#FFFFFF",  // null for transparent
+};
+```
+
+`BarcodeSvgWriter` merges adjacent dark modules into single `<rect>` elements, so a Code 128 symbol
+is about 60 rects rather than 700. `BarcodePngWriter` emits a 1-bit paletted PNG - the smallest
+legal encoding for two colours - with the zlib stream framed by hand around `DeflateStream`.
+
+**For print, use SVG.** A raster barcode is locked to the resolution it was generated at, and
+resampling it is what makes bars uneven and scanners fail.
+
+## What makes this trustworthy
+
+Barcode encoders are easy to write and hard to verify: a symbol that looks right and scans wrong is
+the normal failure. The test suite attacks that from four directions, because none alone is enough:
+
+- **Round-trip through a reference decoder.** `LinearDecoder` and `QrDecoder` read the finished
+  modules back the way a scanner does - measuring runs, reading format information out of the
+  symbol, undoing the mask, de-interleaving blocks. That proves symbol assembly, guard patterns,
+  checksums, parity selection, interleaving and matrix placement.
+- **Structural rules from the specifications.** A round-trip reads back through the same width
+  tables that produced the symbol, so a mistyped table entry would cancel out and pass. So the
+  suite also asserts what each specification says about its own symbols - every Code 128 symbol is
+  eleven modules, every Code 39 character has exactly three wide elements in nine, EAN left-hand
+  digits carry the parity their position requires.
+- **Golden vectors.** Whole symbols are pinned against module strings assembled by hand from the
+  published tables - guard by guard, character by character, checksum arithmetic shown - never
+  captured from the encoder's own output. A table entry that is consistently wrong in both the
+  encoder and the reference decoder cancels out of a round-trip; it cannot cancel out of these.
+- **Third-party cross-verification.** Every symbology is rendered to PNG and decoded by ZXing.Net,
+  a reader whose tables nobody in this repo typed in. The full pipeline is exercised: encode, PNG
+  writer, pixel decode, ZXing. This is the test that caught a six-entry transcription error in the
+  Codabar table that every other technique had accepted.
+
+QR parity is checked harder still: every error-correction block is verified to be a valid
+Reed-Solomon codeword by evaluating it at the generator's roots, which tests the parity bytes
+against the mathematics of the code rather than against the routine that produced them. The PNG
+writer is verified by decoding its output - chunk CRCs, zlib framing, Adler-32 and 1-bit scanline
+packing all included.
+
+269 tests. What is **not** covered: no symbol produced by this library has been read by a physical
+scanner. The verification above is thorough about conformance to the specifications and says
+nothing about print contrast, substrate or optics.
+
+## Versioning and release
+
+Versions are `1.YY.DDD.N` (year, day-of-year, revision), maintained by hand in
+[Directory.Build.props](Directory.Build.props) - `AssemblyVersion` is the single source of truth.
+On every push to `master`, [tag-and-release.yml](.github/workflows/tag-and-release.yml) builds,
+tests, packs, pushes to GitHub Packages (`--skip-duplicate`, so an unbumped version is a no-op),
+creates a `release/v<version>` branch and a `v<version>` GitHub release.
