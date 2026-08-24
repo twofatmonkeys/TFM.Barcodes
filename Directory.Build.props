@@ -10,7 +10,7 @@
     <!-- 1.YY.DDD.N - major . 2-digit year . day-of-year . revision. AssemblyVersion is the single
          source of truth; FileVersion and the package version derive from it, and CI reads it via
          MSBuild evaluation. -->
-    <AssemblyVersion>1.26.236.2</AssemblyVersion>
+    <AssemblyVersion>1.26.236.3</AssemblyVersion>
     <FileVersion>$(AssemblyVersion)</FileVersion>
     <VersionPrefix>$(AssemblyVersion)</VersionPrefix>
     <RepositoryUrl>https://github.com/twofatmonkeys/TFM.Barcodes</RepositoryUrl>

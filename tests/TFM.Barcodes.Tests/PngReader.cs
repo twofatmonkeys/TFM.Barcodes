@@ -95,6 +95,71 @@ internal static class PngReader
         return new Pixels(foreground, width, height);
     }
 
+    internal sealed class RgbaPixels(byte[] rgba, int width, int height)
+    {
+        public int Width => width;
+
+        public int Height => height;
+
+        public (byte R, byte G, byte B, byte A) this[int x, int y]
+        {
+            get
+            {
+                var o = ((y * width) + x) * 4;
+                return (rgba[o], rgba[o + 1], rgba[o + 2], rgba[o + 3]);
+            }
+        }
+    }
+
+    /// <summary>
+    /// Reads the 8-bit truecolor files the styled QR path produces - colour type 2 or 6, filter 0
+    /// only, so any writer drift shows up as a failure here.
+    /// </summary>
+    public static RgbaPixels ReadRgba(byte[] png)
+    {
+        var chunks = ReadChunks(png);
+
+        var ihdr = chunks.Single(c => c.Type == "IHDR").Data;
+        var width = BinaryPrimitives.ReadInt32BigEndian(ihdr.AsSpan(0, 4));
+        var height = BinaryPrimitives.ReadInt32BigEndian(ihdr.AsSpan(4, 4));
+        var bitDepth = ihdr[8];
+        var colourType = ihdr[9];
+
+        if (bitDepth != 8 || (colourType != 2 && colourType != 6))
+            throw new FormatException($"Expected an 8-bit truecolor PNG, got depth {bitDepth} type {colourType}.");
+
+        var channels = colourType == 2 ? 3 : 4;
+        var compressed = chunks.Where(c => c.Type == "IDAT").SelectMany(c => c.Data).ToArray();
+        var raw = Inflate(compressed);
+
+        var stride = width * channels;
+        if (raw.Length != (stride + 1) * height)
+            throw new FormatException(
+                $"Image data is {raw.Length} bytes; {(stride + 1) * height} expected for {width}x{height}.");
+
+        var rgba = new byte[width * height * 4];
+
+        for (var y = 0; y < height; y++)
+        {
+            var lineStart = y * (stride + 1);
+
+            if (raw[lineStart] != 0)
+                throw new FormatException($"Scanline {y} uses filter {raw[lineStart]}; only 0 is expected.");
+
+            for (var x = 0; x < width; x++)
+            {
+                var s = lineStart + 1 + (x * channels);
+                var d = ((y * width) + x) * 4;
+                rgba[d] = raw[s];
+                rgba[d + 1] = raw[s + 1];
+                rgba[d + 2] = raw[s + 2];
+                rgba[d + 3] = channels == 4 ? raw[s + 3] : (byte)255;
+            }
+        }
+
+        return new RgbaPixels(rgba, width, height);
+    }
+
     /// <summary>Strips the zlib framing, inflates, and checks the Adler-32 trailer.</summary>
     private static byte[] Inflate(byte[] zlib)
     {

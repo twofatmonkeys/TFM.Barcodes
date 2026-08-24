@@ -104,6 +104,69 @@ legal encoding for two colours - with the zlib stream framed by hand around `Def
 **For print, use SVG.** A raster barcode is locked to the resolution it was generated at, and
 resampling it is what makes bars uneven and scanners fail.
 
+## Styling QR codes
+
+QR symbols carry enough error correction to survive decoration, so `BarcodeRenderOptions.QrStyle`
+offers module shapes, eye styling, gradient fills and a centre logo. Both writers honour every
+option and draw the same picture: the SVG writer emits vector paths, and the PNG writer switches
+from 1-bit to anti-aliased 8-bit truecolor. Leave `QrStyle` null (or all defaults) and nothing
+changes - the classic output is byte-identical. Linear symbologies ignore `QrStyle` entirely, the
+same way matrix symbols ignore `BarHeight`.
+
+```csharp
+var pattern = Barcode.Encode("https://example.test", BarcodeSymbology.Qr,
+    new BarcodeOptions { QrErrorCorrection = QrErrorCorrection.H });  // H when embedding a logo
+
+var options = new BarcodeRenderOptions
+{
+    ModuleSize = 8,
+    QrStyle = new QrStyleOptions
+    {
+        ModuleShape   = QrModuleShape.Connected,  // Square, Rounded, Dot, Connected
+        CornerRadius  = 0.35,                     // fraction of a module, 0 to 0.5
+        DotScale      = 0.85,                     // Dot only, 0.5 to 1.0
+        EyeFrameShape = QrEyeShape.Circle,        // Square, Rounded, Circle
+        EyeBallShape  = QrEyeShape.Circle,
+        EyeFrameColor = "#003366",                // null falls back to Foreground / gradient
+        EyeBallColor  = "#660033",
+        Gradient      = new QrGradient
+        {
+            StartColor   = "#000000",
+            EndColor     = "#1A1A6E",
+            Kind         = QrGradientKind.Linear, // or Radial
+            AngleDegrees = 45,                    // 0 = left to right, 90 = top to bottom
+        },
+        Logo = new QrLogo
+        {
+            Png                   = logoBytes,    // PNG only; both writers carry it dependency-free
+            SizeFraction          = 0.2,          // of the symbol width, hard cap 0.3
+            Knockout              = true,         // clear the modules behind the logo
+            KnockoutPaddingModules = 0.5,
+        },
+    },
+};
+
+var svg = BarcodeSvgWriter.Write(pattern, options);
+var png = BarcodePngWriter.Write(pattern, options);
+```
+
+The ranges are enforced because they are where scanning stops being reliable:
+
+| Setting | Range | Why the limit |
+|---|---|---|
+| `CornerRadius` | 0 to 0.5 | above half a module, corners would overlap |
+| `DotScale` | 0.5 to 1.0 | smaller dots skew the dark/light balance readers depend on |
+| `Logo.SizeFraction` | up to 0.3 | error correction H recovers 30% of codewords; 0.2 is the safe ceiling |
+| `Logo.KnockoutPaddingModules` | 0 to 2 | wider padding wipes modules for no visual gain |
+
+Two things the library cannot enforce, so they are on you: encode with `QrErrorCorrection.H`
+when embedding a logo, and keep gradient stops dark - contrast against the background is what a
+scanner actually reads. Every styled mode above, including the combination of all of them at
+once, is cross-checked against ZXing.Net in the test suite.
+
+The logo decoder handles standard 8-bit PNGs (grayscale, RGB, palette, and their alpha variants,
+all filter types). Interlaced and 16-bit files are rejected with a message asking for a re-export.
+
 ## What makes this trustworthy
 
 Barcode encoders are easy to write and hard to verify: a symbol that looks right and scans wrong is

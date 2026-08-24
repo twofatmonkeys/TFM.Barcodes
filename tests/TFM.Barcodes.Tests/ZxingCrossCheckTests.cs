@@ -195,4 +195,112 @@ public class ZxingCrossCheckTests
 
         Assert.Equal("TFM PAPERWORK", result.Text);
     }
+
+    // ---- Styled QR -----------------------------------------------------------------------------
+    // Styling trades scanner margin for looks; each of these proves a mode - at its riskiest
+    // permitted setting where that matters - still reads with an independent third-party decoder.
+
+    [Fact]
+    public void Rounded_modules_at_the_radius_cap_decode_with_ZXing()
+    {
+        var pattern = Barcode.Encode("STYLED ROUNDED", BarcodeSymbology.Qr);
+        var result = ZxingDecode.DecodeStyledQr(pattern, new QrStyleOptions
+        {
+            ModuleShape = QrModuleShape.Rounded,
+            CornerRadius = 0.5,
+        });
+
+        Assert.Equal("STYLED ROUNDED", result.Text);
+    }
+
+    [Fact]
+    public void Dot_modules_at_the_scale_floor_decode_with_ZXing()
+    {
+        var pattern = Barcode.Encode("STYLED DOTS", BarcodeSymbology.Qr);
+        var result = ZxingDecode.DecodeStyledQr(pattern, new QrStyleOptions
+        {
+            ModuleShape = QrModuleShape.Dot,
+            DotScale = 0.5,
+        });
+
+        Assert.Equal("STYLED DOTS", result.Text);
+    }
+
+    [Fact]
+    public void Connected_modules_decode_with_ZXing()
+    {
+        var pattern = Barcode.Encode("STYLED CONNECTED", BarcodeSymbology.Qr);
+        var result = ZxingDecode.DecodeStyledQr(pattern, new QrStyleOptions
+        {
+            ModuleShape = QrModuleShape.Connected,
+        });
+
+        Assert.Equal("STYLED CONNECTED", result.Text);
+    }
+
+    [Fact]
+    public void Circle_eyes_with_custom_colours_decode_with_ZXing()
+    {
+        var pattern = Barcode.Encode("STYLED EYES", BarcodeSymbology.Qr);
+        var result = ZxingDecode.DecodeStyledQr(pattern, new QrStyleOptions
+        {
+            EyeFrameShape = QrEyeShape.Circle,
+            EyeBallShape = QrEyeShape.Circle,
+            EyeFrameColor = "#003366",
+            EyeBallColor = "#660033",
+        });
+
+        Assert.Equal("STYLED EYES", result.Text);
+    }
+
+    [Theory]
+    [InlineData(QrGradientKind.Linear)]
+    [InlineData(QrGradientKind.Radial)]
+    public void Dark_gradients_decode_with_ZXing(QrGradientKind kind)
+    {
+        var pattern = Barcode.Encode("STYLED GRADIENT", BarcodeSymbology.Qr);
+        var result = ZxingDecode.DecodeStyledQr(pattern, new QrStyleOptions
+        {
+            Gradient = new QrGradient
+            {
+                StartColor = "#000000",
+                EndColor = "#1A1A6E",
+                Kind = kind,
+                AngleDegrees = 45,
+            },
+        });
+
+        Assert.Equal("STYLED GRADIENT", result.Text);
+    }
+
+    [Fact]
+    public void A_logo_with_knockout_at_ecc_h_decodes_with_ZXing()
+    {
+        var pattern = Barcode.Encode("STYLED LOGO AT ECC H", BarcodeSymbology.Qr,
+            new BarcodeOptions { QrErrorCorrection = QrErrorCorrection.H });
+        var result = ZxingDecode.DecodeStyledQr(pattern, new QrStyleOptions
+        {
+            Logo = new QrLogo { Png = TestLogo.Png(), SizeFraction = 0.2, KnockoutPaddingModules = 0.5 },
+        });
+
+        Assert.Equal("STYLED LOGO AT ECC H", result.Text);
+    }
+
+    [Fact]
+    public void The_combined_worst_case_still_decodes_with_ZXing()
+    {
+        var pattern = Barcode.Encode("EVERYTHING AT ONCE", BarcodeSymbology.Qr,
+            new BarcodeOptions { QrErrorCorrection = QrErrorCorrection.H });
+        var result = ZxingDecode.DecodeStyledQr(pattern, new QrStyleOptions
+        {
+            ModuleShape = QrModuleShape.Dot,
+            DotScale = 0.6,
+            EyeFrameShape = QrEyeShape.Circle,
+            EyeBallShape = QrEyeShape.Circle,
+            Gradient = new QrGradient { StartColor = "#000000", EndColor = "#1A1A6E", AngleDegrees = 45 },
+            Logo = new QrLogo { Png = TestLogo.Png() },
+        });
+
+        Assert.Equal("EVERYTHING AT ONCE", result.Text);
+    }
 }

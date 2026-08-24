@@ -59,4 +59,56 @@ internal static class ZxingDecode
         Assert.Equal(format, result.BarcodeFormat);
         return result;
     }
+
+    /// <summary>
+    /// Renders a styled QR to truecolor PNG, converts to luminance and decodes with ZXing. This is
+    /// the scannability proof for every styled mode: if ZXing cannot read it, the styling went too
+    /// far.
+    /// </summary>
+    public static Result DecodeStyledQr(BarcodePattern pattern, QrStyleOptions style, int moduleSize = 4)
+    {
+        var png = BarcodePngWriter.Write(pattern, new BarcodeRenderOptions
+        {
+            ModuleSize = moduleSize,
+            IncludeCaption = false,
+            QrStyle = style,
+        });
+
+        var pixels = PngReader.ReadRgba(png);
+
+        // Composite over white first - transparent backgrounds must not read as dark - then the
+        // usual integer luma weights.
+        var luminance = new byte[pixels.Width * pixels.Height];
+        for (var y = 0; y < pixels.Height; y++)
+        {
+            var rowStart = y * pixels.Width;
+            for (var x = 0; x < pixels.Width; x++)
+            {
+                var (r, g, b, a) = pixels[x, y];
+                var red = ((r * a) + (255 * (255 - a))) / 255;
+                var green = ((g * a) + (255 * (255 - a))) / 255;
+                var blue = ((b * a) + (255 * (255 - a))) / 255;
+                luminance[rowStart + x] = (byte)(((299 * red) + (587 * green) + (114 * blue)) / 1000);
+            }
+        }
+
+        var source = new RGBLuminanceSource(luminance, pixels.Width, pixels.Height,
+            RGBLuminanceSource.BitmapFormat.Gray8);
+
+        var reader = new BarcodeReaderGeneric
+        {
+            AutoRotate = false,
+            Options =
+            {
+                TryHarder = true,
+                PossibleFormats = [BarcodeFormat.QR_CODE],
+            },
+        };
+
+        var result = reader.Decode(source);
+
+        Assert.NotNull(result);
+        Assert.Equal(BarcodeFormat.QR_CODE, result.BarcodeFormat);
+        return result;
+    }
 }

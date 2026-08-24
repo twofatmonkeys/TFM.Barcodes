@@ -40,6 +40,13 @@ public sealed class BarcodeRenderOptions
     /// </summary>
     public string? Background { get; init; } = "#FFFFFF";
 
+    /// <summary>
+    /// QR-only styling - module shapes, eye styling, gradients and a centre logo. Null, the
+    /// default, renders the classic square-module symbol. Ignored for linear symbologies, the
+    /// same way <see cref="BarHeight"/> is ignored for matrix ones.
+    /// </summary>
+    public QrStyleOptions? QrStyle { get; init; }
+
     internal static readonly BarcodeRenderOptions Default = new();
 
     internal void Validate()
@@ -51,5 +58,7 @@ public sealed class BarcodeRenderOptions
         if (BarHeight < 1)
             throw new ArgumentOutOfRangeException(nameof(BarHeight), BarHeight,
                 "Bar height must be at least 1 device unit.");
+
+        QrStyle?.Validate();
     }
 }

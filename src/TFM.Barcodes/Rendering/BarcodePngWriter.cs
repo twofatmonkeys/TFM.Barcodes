@@ -1,7 +1,3 @@
-using System.Buffers.Binary;
-using System.Globalization;
-using System.IO.Compression;
-
 namespace TFM.Barcodes;
 
 /// <summary>
@@ -20,8 +16,6 @@ namespace TFM.Barcodes;
 /// </remarks>
 public static class BarcodePngWriter
 {
-    private static readonly byte[] Signature = [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A];
-
     /// <summary>Renders the pattern as PNG bytes.</summary>
     /// <exception cref="ArgumentNullException"><paramref name="pattern"/> is null.</exception>
     public static byte[] Write(BarcodePattern pattern, BarcodeRenderOptions? options = null)
@@ -30,6 +24,12 @@ public static class BarcodePngWriter
 
         var o = options ?? BarcodeRenderOptions.Default;
         o.Validate();
+
+        if (o.QrStyle is { IsDefaultLook: false } && pattern.Symbology == BarcodeSymbology.Qr)
+        {
+            var (rgba, styledWidth, styledHeight) = QrStyleRasterizer.Render(pattern, o);
+            return EncodeTruecolor(rgba, styledWidth, styledHeight, opaque: o.Background is not null);
+        }
 
         var layout = new BarcodeLayout(pattern, o);
         var canvas = Rasterise(pattern, o, layout);
@@ -58,36 +58,8 @@ public static class BarcodePngWriter
         return canvas;
     }
 
-    private static void DrawCaption(bool[] canvas, BarcodeLayout layout, string caption)
-    {
-        // Scale the 5x7 glyphs to whatever whole multiple fits the caption band, so the text stays
-        // crisp - a fractional scale would blur it, and there is no anti-aliasing here to soften it.
-        var scale = Math.Max(1, layout.CaptionFontSize / BitmapFont5x7.GlyphHeight);
-
-        var textWidth = BitmapFont5x7.MeasureColumns(caption) * scale;
-        var originX = (layout.Width - textWidth) / 2;
-        var originY = layout.SymbolHeight + (scale * 2);
-
-        if (originX < 0)
-            originX = 0;
-
-        for (var i = 0; i < caption.Length; i++)
-        {
-            var glyphX = originX + (i * BitmapFont5x7.Advance * scale);
-
-            for (var column = 0; column < BitmapFont5x7.GlyphWidth; column++)
-            {
-                for (var row = 0; row < BitmapFont5x7.GlyphHeight; row++)
-                {
-                    if (!BitmapFont5x7.IsSet(caption[i], column, row))
-                        continue;
-
-                    Fill(canvas, layout,
-                        glyphX + (column * scale), originY + (row * scale), scale);
-                }
-            }
-        }
-    }
+    private static void DrawCaption(bool[] canvas, BarcodeLayout layout, string caption) =>
+        CaptionRasterizer.Draw(layout, caption, (x, y, size) => Fill(canvas, layout, x, y, size));
 
     private static void Fill(bool[] canvas, BarcodeLayout layout, int x, int y, int size)
     {
@@ -108,16 +80,62 @@ public static class BarcodePngWriter
 
     // ---- PNG encoding --------------------------------------------------------------------------
 
+    /// <summary>
+    /// Encodes a straight-alpha RGBA canvas as 8-bit truecolor - colour type 2 when the
+    /// background is opaque (every alpha is 255 by construction, so the channel is dropped) and
+    /// colour type 6 when the background is transparent. Styled symbols land here; the classic
+    /// two-colour path stays 1-bit.
+    /// </summary>
+    private static byte[] EncodeTruecolor(byte[] rgba, int width, int height, bool opaque)
+    {
+        using var output = new MemoryStream();
+        output.Write(PngPrimitives.Signature);
+
+        PngPrimitives.WriteChunk(output, "IHDR", ihdr =>
+        {
+            PngPrimitives.WriteInt(ihdr, width);
+            PngPrimitives.WriteInt(ihdr, height);
+            ihdr.WriteByte(8);                       // bit depth
+            ihdr.WriteByte(opaque ? (byte)2 : (byte)6);  // colour type: RGB or RGBA
+            ihdr.WriteByte(0);                       // compression: deflate
+            ihdr.WriteByte(0);                       // filter: adaptive
+            ihdr.WriteByte(0);                       // interlace: none
+        });
+
+        var channels = opaque ? 3 : 4;
+        var raw = new byte[((width * channels) + 1) * height];
+
+        for (var y = 0; y < height; y++)
+        {
+            var line = (y * ((width * channels) + 1)) + 1;   // byte after the filter byte
+            for (var x = 0; x < width; x++)
+            {
+                var s = ((y * width) + x) * 4;
+                var d = line + (x * channels);
+                raw[d] = rgba[s];
+                raw[d + 1] = rgba[s + 1];
+                raw[d + 2] = rgba[s + 2];
+                if (!opaque)
+                    raw[d + 3] = rgba[s + 3];
+            }
+        }
+
+        PngPrimitives.WriteChunk(output, "IDAT", idat => idat.Write(PngPrimitives.Deflate(raw)));
+        PngPrimitives.WriteChunk(output, "IEND", _ => { });
+
+        return output.ToArray();
+    }
+
     private static byte[] Encode(bool[] canvas, int width, int height, BarcodeRenderOptions o)
     {
         using var output = new MemoryStream();
-        output.Write(Signature);
+        output.Write(PngPrimitives.Signature);
 
         // Bit depth 1, colour type 3 (palette): two colours is all a barcode has.
-        WriteChunk(output, "IHDR", ihdr =>
+        PngPrimitives.WriteChunk(output, "IHDR", ihdr =>
         {
-            WriteInt(ihdr, width);
-            WriteInt(ihdr, height);
+            PngPrimitives.WriteInt(ihdr, width);
+            PngPrimitives.WriteInt(ihdr, height);
             ihdr.WriteByte(1);   // bit depth
             ihdr.WriteByte(3);   // colour type: indexed
             ihdr.WriteByte(0);   // compression: deflate
@@ -128,7 +146,7 @@ public static class BarcodePngWriter
         var background = ParseColour(o.Background ?? "#FFFFFF");
         var foreground = ParseColour(o.Foreground);
 
-        WriteChunk(output, "PLTE", plte =>
+        PngPrimitives.WriteChunk(output, "PLTE", plte =>
         {
             plte.Write(background);
             plte.Write(foreground);
@@ -138,11 +156,12 @@ public static class BarcodePngWriter
         {
             // tRNS entries run in palette order, so one byte makes index 0 transparent and leaves
             // index 1 - the bars - fully opaque.
-            WriteChunk(output, "tRNS", trns => trns.WriteByte(0));
+            PngPrimitives.WriteChunk(output, "tRNS", trns => trns.WriteByte(0));
         }
 
-        WriteChunk(output, "IDAT", idat => idat.Write(Deflate(PackScanlines(canvas, width, height))));
-        WriteChunk(output, "IEND", _ => { });
+        PngPrimitives.WriteChunk(output, "IDAT",
+            idat => idat.Write(PngPrimitives.Deflate(PackScanlines(canvas, width, height))));
+        PngPrimitives.WriteChunk(output, "IEND", _ => { });
 
         return output.ToArray();
     }
@@ -172,103 +191,9 @@ public static class BarcodePngWriter
         return raw;
     }
 
-    /// <summary>Wraps raw deflate output in the zlib framing PNG requires.</summary>
-    private static byte[] Deflate(byte[] raw)
-    {
-        using var buffer = new MemoryStream();
-
-        // zlib header: deflate, 32K window, default level. 0x78 0x01 satisfies the mod-31 check.
-        buffer.WriteByte(0x78);
-        buffer.WriteByte(0x01);
-
-        using (var deflate = new DeflateStream(buffer, CompressionLevel.Optimal, leaveOpen: true))
-            deflate.Write(raw);
-
-        // zlib trailer: Adler-32 of the uncompressed data, big-endian.
-        WriteInt(buffer, unchecked((int)Adler32(raw)));
-
-        return buffer.ToArray();
-    }
-
-    private static void WriteChunk(Stream output, string type, Action<MemoryStream> writeData)
-    {
-        using var data = new MemoryStream();
-        writeData(data);
-        var payload = data.ToArray();
-
-        WriteInt(output, payload.Length);
-
-        var typeBytes = new byte[4];
-        for (var i = 0; i < 4; i++)
-            typeBytes[i] = (byte)type[i];
-
-        output.Write(typeBytes);
-        output.Write(payload);
-
-        // The CRC covers the type and the data, but not the length.
-        var crc = Crc32(typeBytes, payload);
-        WriteInt(output, unchecked((int)crc));
-    }
-
-    private static void WriteInt(Stream output, int value)
-    {
-        Span<byte> buffer = stackalloc byte[4];
-        BinaryPrimitives.WriteInt32BigEndian(buffer, value);
-        output.Write(buffer);
-    }
-
-    private static readonly uint[] CrcTable = BuildCrcTable();
-
-    private static uint[] BuildCrcTable()
-    {
-        var table = new uint[256];
-        for (uint i = 0; i < 256; i++)
-        {
-            var c = i;
-            for (var bit = 0; bit < 8; bit++)
-                c = (c & 1) != 0 ? 0xEDB88320u ^ (c >> 1) : c >> 1;
-            table[i] = c;
-        }
-        return table;
-    }
-
-    private static uint Crc32(byte[] first, byte[] second)
-    {
-        var crc = 0xFFFFFFFFu;
-
-        foreach (var b in first)
-            crc = CrcTable[(crc ^ b) & 0xFF] ^ (crc >> 8);
-
-        foreach (var b in second)
-            crc = CrcTable[(crc ^ b) & 0xFF] ^ (crc >> 8);
-
-        return crc ^ 0xFFFFFFFFu;
-    }
-
-    private static uint Adler32(byte[] data)
-    {
-        const uint Modulus = 65521;
-        uint a = 1, b = 0;
-
-        foreach (var value in data)
-        {
-            a = (a + value) % Modulus;
-            b = (b + a) % Modulus;
-        }
-
-        return (b << 16) | a;
-    }
-
     private static byte[] ParseColour(string value)
     {
-        var hex = value.StartsWith('#') ? value[1..] : value;
-
-        if (hex.Length == 3)
-            hex = string.Concat(hex[0], hex[0], hex[1], hex[1], hex[2], hex[2]);
-
-        if (hex.Length != 6 || !int.TryParse(hex, NumberStyles.HexNumber, CultureInfo.InvariantCulture, out var rgb))
-            throw new ArgumentException($"'{value}' is not a hex colour like #000000.", nameof(value));
-
-        return [(byte)(rgb >> 16), (byte)(rgb >> 8), (byte)rgb];
+        var (r, g, b) = HexColor.Parse(value);
+        return [r, g, b];
     }
 }
