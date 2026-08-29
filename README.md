@@ -20,8 +20,8 @@ Published to GitHub Packages at `https://nuget.pkg.github.com/twofatmonkeys/inde
 that source (with `GITHUB_USER` / `GITHUB_TOKEN` in the environment) before restoring. This repo's
 [nuget.config](nuget.config) is the reference.
 
-Targets .NET 8.0. No package references - not a short list, an empty one. (The test project
-references ZXing.Net for cross-verification; the shipped package references nothing.)
+Targets .NET 8.0 and .NET 10.0. No package references - not a short list, an empty one. (The test
+project references ZXing.Net for cross-verification; the shipped package references nothing.)
 
 ## Symbologies
 
@@ -196,14 +196,17 @@ against the mathematics of the code rather than against the routine that produce
 writer is verified by decoding its output - chunk CRCs, zlib framing, Adler-32 and 1-bit scanline
 packing all included.
 
-269 tests. What is **not** covered: no symbol produced by this library has been read by a physical
+340 tests. What is **not** covered: no symbol produced by this library has been read by a physical
 scanner. The verification above is thorough about conformance to the specifications and says
 nothing about print contrast, substrate or optics.
 
 ## Versioning and release
 
-Versions are `1.YY.DDD.N` (year, day-of-year, revision), maintained by hand in
-[Directory.Build.props](Directory.Build.props) - `AssemblyVersion` is the single source of truth.
-On every push to `master`, [tag-and-release.yml](.github/workflows/tag-and-release.yml) builds,
-tests, packs, pushes to GitHub Packages (`--skip-duplicate`, so an unbumped version is a no-op),
-creates a `release/v<version>` branch and a `v<version>` GitHub release.
+Versions are `1.YY.DDD.N` (major, two-digit year, day-of-year, revision within the day). No
+version number lives in the repo: on every push to `master`,
+[tag-and-release.yml](.github/workflows/tag-and-release.yml) computes the whole version from the
+existing release tags, builds, tests, packs, pushes to GitHub Packages, creates a
+`release/v<version>` branch and a `v<version>` GitHub release. The only human-edited part is
+`VersionMajor` in [Directory.Build.props](Directory.Build.props), bumped only for a breaking
+release. See [docs/versioning.md](docs/versioning.md) for the full scheme and
+[docs/publishing.md](docs/publishing.md) for feeds and credentials.

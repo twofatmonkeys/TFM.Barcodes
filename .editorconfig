@@ -15,15 +15,14 @@ csharp_style_var_when_type_is_apparent = true:suggestion
 csharp_prefer_braces = when_multiline:suggestion
 csharp_style_expression_bodied_methods = when_on_single_line:suggestion
 csharp_style_expression_bodied_properties = when_on_single_line:suggestion
-dotnet_style_require_accessibility_modifiers = always:warning
+# for_non_interface_members, not always: interface members are implicitly public and writing it
+# out is noise that IDE0040 would otherwise demand.
+dotnet_style_require_accessibility_modifiers = for_non_interface_members:warning
 
-# Assertion-style preferences add noise without catching bugs; classic asserts are fine here.
-dotnet_diagnostic.MSTEST0037.severity = none
-
-[*.{json,yml,yaml,slnx,csproj,props,targets}]
+[*.{json,yml,yaml,slnx,csproj,props,targets,config}]
 indent_size = 2
 
-[*.{js,css,html,cshtml}]
+[*.{js,css,html,cshtml,razor}]
 indent_size = 2
 
 [*.md]

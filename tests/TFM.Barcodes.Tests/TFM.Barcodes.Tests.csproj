@@ -1,14 +1,11 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
-  <PropertyGroup>
-    <IsPackable>false</IsPackable>
-    <RootNamespace>TFM.Barcodes.Tests</RootNamespace>
-  </PropertyGroup>
+  <!-- The test harness packages and the IsPackable/IsTestProject settings come from
+       ..\Directory.Build.props, so this csproj only carries what is specific to these tests. -->
 
   <ItemGroup>
-    <PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.11.1" />
-    <PackageReference Include="xunit" Version="2.9.2" />
-    <PackageReference Include="xunit.runner.visualstudio" Version="2.8.2" />
+    <!-- Third party decoder used to cross check our encoders against an independent
+         implementation. -->
     <PackageReference Include="ZXing.Net" Version="0.16.10" />
   </ItemGroup>
 

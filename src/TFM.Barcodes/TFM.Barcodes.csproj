@@ -1,5 +1,11 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
+  <!--
+    Everything shared lives in ..\Directory.Build.props and ..\..\Directory.Build.props. A package
+    csproj should only carry what is genuinely specific to this package: its identity, its
+    description, its tags and its dependencies.
+  -->
+
   <PropertyGroup>
     <PackageId>TFM.Barcodes</PackageId>
     <Title>TFM.Barcodes</Title>
@@ -7,5 +13,12 @@
     <Description>Barcode encoding for .NET with no dependencies: Code 128, Code 39, Code 93, EAN-13/8, UPC-A/E, Interleaved 2 of 5, ITF-14, Codabar and QR, plus SVG and PNG writers.</Description>
     <PackageTags>barcode;qr;qrcode;code128;ean;upc;svg;png;tfm</PackageTags>
   </PropertyGroup>
+
+  <ItemGroup>
+    <!-- The symbology encoders and writers are internal where possible, so the tests need this to
+         reach them. Keep the list to real test projects: every entry here is a hole in the
+         assembly boundary. -->
+    <InternalsVisibleTo Include="TFM.Barcodes.Tests" />
+  </ItemGroup>
 
 </Project>
