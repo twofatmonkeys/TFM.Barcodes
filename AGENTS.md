@@ -37,8 +37,8 @@ dotnet test  --configuration Release --no-build
 ```
 
 The library itself has no TFM.* dependencies, so a plain restore resolves everything from
-nuget.org. `GITHUB_USER` and `GITHUB_TOKEN` are only needed if a TFM.* package reference is ever
-added, because `nuget.config` maps `TFM.*` to GitHub Packages. See `docs/publishing.md`.
+nuget.org. `FORGEJO_USER` and `FORGEJO_TOKEN` are only needed if a TFM.* package reference is ever
+added, because `nuget.config` maps `TFM.*` to the Forgejo package registry. See `docs/publishing.md`.
 
 Warnings become errors only when `ContinuousIntegrationBuild=true`. To reproduce what CI enforces:
 
@@ -46,9 +46,19 @@ Warnings become errors only when `ContinuousIntegrationBuild=true`. To reproduce
 dotnet build --configuration Release -p:ContinuousIntegrationBuild=true
 ```
 
+## Hosting
+
+The repo lives on Forgejo (`git.twofatmonkeys.com`), where CI runs and releases are cut, and
+publishes to the private TwoFatMonkeys Forgejo feed. Forgejo requires sign-in for everything, so
+Forgejo push-mirrors every branch and tag to the public `github.com/twofatmonkeys/TFM.Barcodes`.
+`RepositoryUrl`, the README links and SourceLink all point at GitHub so anyone can reach the
+source.
+
 ## Rules
 
-- **Do not move a shared property into a csproj.** The three level props split (repo, `src`,
+- **Push to Forgejo only, never to GitHub.** The GitHub repo is a mirror: each sync overwrites its
+  branches and tags with Forgejo's, so a commit pushed straight to GitHub is lost. Its Actions are
+  off, so nothing there builds or publishes.- **Do not move a shared property into a csproj.** The three level props split (repo, `src`,
   `tests`) is the standard. A csproj carries package identity, description, tags, dependencies
   and nothing else.
 - **Do not hardcode a version anywhere.** `VersionMajor` in `Directory.Build.props` is the only
@@ -69,12 +79,13 @@ dotnet build --configuration Release -p:ContinuousIntegrationBuild=true
 - `dotnet msbuild -getProperty:` is used before restore in both workflows. It evaluates rather
   than builds, which is why it works without an assets file. Do not replace it with a grep over
   the props file.
-- **Every action in both workflows runs on Node 24.** GitHub hosted runners defaulted to Node 24
-  on 16 June 2026 and Node 20 was removed from them on 23 September 2026, so a `node20` action
-  fails rather than warning. Current pins: `actions/checkout@v7`, `actions/setup-dotnet@v6`,
-  `actions/upload-artifact@v7`, `NuGet/login@v1`. Before bumping any of them, read the new major's
-  `action.yml` and confirm `runs.using` is `node24`. A newer major is not automatically a Node 24
-  one: `actions/upload-artifact@v5` is still `node20` and only v6 moved across.
+- **Workflows run on the `dotnet` runner label**, the `TwoFatMonkeys/ci-dotnet` job image, which
+  carries every .NET SDK and runtime the packages target, so nothing installs .NET per run. A new
+  target framework needs its SDK in that image first.
+- **Actions are referenced by full URL and run on the job image's node.** Current pins:
+  `https://github.com/actions/checkout@v7` and `https://code.forgejo.org/forgejo/upload-artifact@v4`
+  (`actions/upload-artifact` v4 and later refuse any server that is not github.com). Bump them in
+  the scaffold first and copy.
 - `actions/checkout@v7` refuses to check out fork pull requests on `pull_request_target` and
   `workflow_run`. `build.yml` uses plain `pull_request`, so it is unaffected, but switching that
   trigger would need the `allow-unsafe-pr-checkout` input and a good reason for it.

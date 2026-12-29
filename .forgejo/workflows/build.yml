@@ -1,0 +1,141 @@
+name: Build & Test
+
+# Pull request gate. Nothing to configure: it builds, tests and packs whatever solution is in the
+# repo. It packs to prove the packages can be built, and in a repo that turns on package validation
+# (EnablePackageValidation with a baseline version) to fail a pull request that breaks the released
+# public surface. The packages go to the runner's temp folder and are thrown away with it: nothing
+# is uploaded, published or tagged, so a pull request can never consume a version number.
+# master, beta and alpha are ignored on push because tag-and-release.yml already builds and tests
+# every push to them.
+
+on:
+  pull_request:
+    branches:
+      - master
+      - beta
+      - alpha
+  push:
+    branches-ignore:
+      - master
+      - beta
+      - alpha
+      - 'release/**'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: read
+
+concurrency:
+  group: build-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Build & Test
+    # The ci-dotnet job image (TwoFatMonkeys/ci-dotnet): every SDK and runtime the packages
+    # target, node for the actions, curl and the Docker CLI. Nothing .NET is installed per run.
+    runs-on: dotnet
+    env:
+      # nuget.config resolves the Forgejo feed credential from these two variables. Read access is
+      # enough here because nothing is published. See the same block in tag-and-release.yml.
+      FORGEJO_USER: ${{ github.repository_owner }}
+      FORGEJO_TOKEN: ${{ secrets.PACKAGES_TOKEN || secrets.GITHUB_TOKEN }}
+
+    steps:
+      # Actions are referenced by full URL so they resolve the same way whatever the instance's
+      # DEFAULT_ACTIONS_URL is. See the same note in tag-and-release.yml before bumping any of them.
+      - name: Checkout
+        uses: https://github.com/actions/checkout@v7
+
+      # Identical to the step of the same name in tag-and-release.yml. The union across src and
+      # tests is what matters: the test projects are the ones that actually have to run, and a repo
+      # may ship one package targeting fewer frameworks than another.
+      - name: Resolve target framework runtimes
+        id: tfms
+        run: |
+          set -euo pipefail
+
+          PROJECTS=$(find src tests -name '*.csproj' 2>/dev/null | sort)
+          if [ -z "${PROJECTS}" ]; then
+            echo "::error::No .csproj found under src/ or tests/. This workflow expects the layout the scaffold defines."
+            exit 1
+          fi
+
+          FRAMEWORKS=""
+          for project in ${PROJECTS}; do
+            TFMS=$(dotnet msbuild "${project}" -getProperty:TargetFrameworks | tr -d '[:space:]')
+            if [ -z "${TFMS}" ]; then
+              TFMS=$(dotnet msbuild "${project}" -getProperty:TargetFramework | tr -d '[:space:]')
+            fi
+            echo "${project}: ${TFMS}"
+            FRAMEWORKS="${FRAMEWORKS};${TFMS}"
+          done
+
+          # Only netX.Y maps to an installable runtime. A netstandard or net4xx target is skipped
+          # rather than turned into a nonsense version.
+          RUNTIMES=$(echo "${FRAMEWORKS}" | tr ';' '\n' \
+            | sed -n 's|^net\([0-9][0-9]*\.[0-9][0-9]*\)$|\1.x|p' | sort -u -V)
+          echo "Runtimes needed:     ${RUNTIMES:-(none)}"
+          {
+            echo "runtimes<<TFMEOF"
+            echo "${RUNTIMES}"
+            echo "TFMEOF"
+          } >> "$GITHUB_OUTPUT"
+
+      # The job image carries the runtimes, so nothing is installed. A target framework the image
+      # lacks fails here, by name, instead of as a test host error further on.
+      - name: Check target framework runtimes
+        if: steps.tfms.outputs.runtimes != ''
+        env:
+          RUNTIMES: ${{ steps.tfms.outputs.runtimes }}
+        run: |
+          set -euo pipefail
+
+          INSTALLED=$(dotnet --list-runtimes | awk '$1 == "Microsoft.NETCore.App" { print $2 }' \
+            | cut -d. -f1,2 | sort -u -V)
+          echo "Runtimes in the job image: $(echo "${INSTALLED}" | tr '\n' ' ')"
+
+          MISSING=""
+          for runtime in ${RUNTIMES}; do
+            if ! echo "${INSTALLED}" | grep -qFx "${runtime%.x}"; then
+              MISSING="${MISSING} ${runtime%.x}"
+            fi
+          done
+          if [ -n "${MISSING}" ]; then
+            echo "::error::The job image has no .NET runtime for:${MISSING}. Add the SDK to the ci-dotnet image (TwoFatMonkeys/ci-dotnet), or drop the target framework."
+            exit 1
+          fi
+
+      - name: Restore
+        run: dotnet restore
+
+      # ContinuousIntegrationBuild also flips TreatWarningsAsErrors on, so a warning fails the pull
+      # request rather than accumulating on master.
+      - name: Build
+        run: dotnet build --configuration Release --no-restore -p:ContinuousIntegrationBuild=true
+
+      - name: Test
+        run: >
+          dotnet test --configuration Release --no-build
+          -p:ContinuousIntegrationBuild=true
+          --logger "trx;LogFileName=test-results.trx"
+          --results-directory "${{ github.workspace }}/test-results"
+
+      - name: Upload test results
+        if: always()
+        uses: https://code.forgejo.org/forgejo/upload-artifact@v4
+        with:
+          name: test-results
+          path: ${{ github.workspace }}/test-results
+          if-no-files-found: ignore
+
+      # No version is passed, so the packages carry the MAJOR.0.0.0 placeholder a local build gets.
+      # A repo with a package validation baseline restores the baseline packages from the Forgejo
+      # feed, using the credential above. A pull request from a fork gets no secrets and only a
+      # read only token for its own fork, so it fails at Restore, before this step.
+      - name: Pack
+        run: >
+          dotnet pack --configuration Release --no-build
+          -p:ContinuousIntegrationBuild=true
+          --output "${{ runner.temp }}/packages"

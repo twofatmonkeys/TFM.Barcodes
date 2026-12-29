@@ -16,8 +16,9 @@ byte[] png   = BarcodePngWriter.Write(pattern);   // raster, 1-bit paletted
 dotnet add package TFM.Barcodes
 ```
 
-Published to GitHub Packages at `https://nuget.pkg.github.com/twofatmonkeys/index.json`; configure
-that source (with `GITHUB_USER` / `GITHUB_TOKEN` in the environment) before restoring. This repo's
+Published to the private Forgejo package registry at
+`https://git.twofatmonkeys.com/api/packages/twofatmonkeys/nuget/index.json`; configure that source
+(with `FORGEJO_USER` / `FORGEJO_TOKEN` in the environment) before restoring. This repo's
 [nuget.config](nuget.config) is the reference.
 
 Targets .NET 8.0 and .NET 10.0. No package references - not a short list, an empty one. (The test
@@ -204,9 +205,9 @@ nothing about print contrast, substrate or optics.
 
 Versions are `1.YY.DDD.N` (major, two-digit year, day-of-year, revision within the day). No
 version number lives in the repo: on every push to `master`,
-[tag-and-release.yml](.github/workflows/tag-and-release.yml) computes the whole version from the
-existing release tags, builds, tests, packs, pushes to GitHub Packages, creates a
-`release/v<version>` branch and a `v<version>` GitHub release. The only human-edited part is
+[tag-and-release.yml](.forgejo/workflows/tag-and-release.yml) computes the whole version from the
+existing release tags, builds, tests, packs, pushes to the Forgejo feed, creates a
+`release/v<version>` branch and a `v<version>` Forgejo release. The only human-edited part is
 `VersionMajor` in [Directory.Build.props](Directory.Build.props), bumped only for a breaking
 release. See [docs/versioning.md](docs/versioning.md) for the full scheme and
 [docs/publishing.md](docs/publishing.md) for feeds and credentials.
