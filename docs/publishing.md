@@ -23,10 +23,11 @@ the link covers every version, so the step does nothing. It leaves a package lin
 repo alone. A failed link is a warning rather than a failed release, because the link only
 affects where the package is listed. The org's Packages tab lists every package either way.
 
-## Optional: nuget.org
+## nuget.org
 
-Set `<PublishToNuGetOrg>true</PublishToNuGetOrg>` in `Directory.Build.props`. The release workflow
-reads it at run time and enables an extra step gated on it.
+**On for this package.** `Directory.Build.props` sets `<PublishToNuGetOrg>true</PublishToNuGetOrg>`, so
+every push to `master` publishes a public version. The release workflow reads it at run time and
+enables an extra step gated on it.
 
 It lives in the props file rather than the workflow so the workflow files stay byte identical in
 every package repo. Anything absent or not exactly `true` (case insensitive) means the Forgejo feed
@@ -116,7 +117,7 @@ To check before pushing:
 
 ```powershell
 dotnet pack --configuration Release -p:VersionPrefix=1.26.241.1 --output .\artifacts
-unzip -l .\artifacts\TFM.Widgets.1.26.241.1.nupkg
+unzip -l .\artifacts\TFM.Barcodes.1.26.241.1.nupkg
 ```
 
 ## Releases

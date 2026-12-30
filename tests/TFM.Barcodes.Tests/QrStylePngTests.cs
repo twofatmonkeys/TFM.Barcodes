@@ -51,9 +51,25 @@ public class QrStylePngTests
     }
 
     [Fact]
-    public void A_styled_opaque_symbol_is_truecolor_rgb_with_no_palette()
+    public void A_flat_coloured_symbol_uses_an_8_bit_palette_and_an_opaque_one_has_no_trns()
     {
         var png = BarcodePngWriter.Write(Qr(), Options(new QrStyleOptions { ModuleShape = QrModuleShape.Rounded }));
+        var chunks = PngReader.ReadChunks(png);
+
+        var ihdr = chunks.Single(c => c.Type == "IHDR").Data;
+        Assert.Equal(8, ihdr[8]);
+        Assert.Equal(3, ihdr[9]);
+        Assert.Contains(chunks, c => c.Type == "PLTE");
+        Assert.DoesNotContain(chunks, c => c.Type == "tRNS");
+    }
+
+    [Fact]
+    public void A_gradient_on_an_opaque_background_is_truecolor_rgb_with_no_palette()
+    {
+        var png = BarcodePngWriter.Write(Qr(), Options(new QrStyleOptions
+        {
+            Gradient = new QrGradient { StartColor = "#000000", EndColor = "#1A1A6E" },
+        }));
         var chunks = PngReader.ReadChunks(png);
 
         var ihdr = chunks.Single(c => c.Type == "IHDR").Data;
@@ -63,10 +79,33 @@ public class QrStylePngTests
     }
 
     [Fact]
-    public void A_styled_transparent_symbol_is_truecolor_rgba()
+    public void A_flat_coloured_transparent_symbol_has_transparency_in_its_palette()
     {
         var png = BarcodePngWriter.Write(Qr(),
             Options(new QrStyleOptions { ModuleShape = QrModuleShape.Rounded }, background: null));
+
+        Assert.Equal(3, PngReader.ReadChunks(png)[0].Data[9]);
+        var pixels = PngReader.ReadRgba(png);
+        Assert.Equal(0, pixels[0, 0].A);
+
+        // Ink at full strength, and edges between the two.
+        var alphas = new HashSet<byte>();
+        for (var y = 0; y < pixels.Height; y++)
+        {
+            for (var x = 0; x < pixels.Width; x++)
+                alphas.Add(pixels[x, y].A);
+        }
+        Assert.Contains((byte)255, alphas);
+        Assert.True(alphas.Count > 2, "The rounded corners should be partly transparent.");
+    }
+
+    [Fact]
+    public void A_gradient_on_a_transparent_background_is_truecolor_rgba()
+    {
+        var png = BarcodePngWriter.Write(Qr(), Options(new QrStyleOptions
+        {
+            Gradient = new QrGradient { StartColor = "#000000", EndColor = "#1A1A6E" },
+        }, background: null));
         var chunks = PngReader.ReadChunks(png);
 
         var ihdr = chunks.Single(c => c.Type == "IHDR").Data;

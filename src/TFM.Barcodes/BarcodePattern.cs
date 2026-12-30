@@ -18,16 +18,19 @@ namespace TFM.Barcodes;
 /// </remarks>
 public sealed class BarcodePattern
 {
-    private readonly bool[] _modules;
+    private readonly ulong[] _rows;
+    private readonly int _wordsPerRow;
 
-    internal BarcodePattern(BarcodeSymbology symbology, string value, bool[] modules,
-        int columns, int rows, string? caption, int quietZoneModules)
+    /// <summary>Takes ownership of <paramref name="rows"/>, packed as <see cref="ModuleBits"/> describes.</summary>
+    internal BarcodePattern(BarcodeSymbology symbology, string value, ulong[] rows,
+        int columns, int rowCount, string? caption, int quietZoneModules)
     {
         Symbology = symbology;
         Value = value;
-        _modules = modules;
+        _rows = rows;
+        _wordsPerRow = ModuleBits.WordsFor(columns);
         ModuleCount = columns;
-        RowCount = rows;
+        RowCount = rowCount;
         Caption = caption;
         QuietZoneModules = quietZoneModules;
     }
@@ -73,25 +76,29 @@ public sealed class BarcodePattern
                 throw new ArgumentOutOfRangeException(nameof(row), row,
                     $"Row must be between 0 and {RowCount - 1}.");
 
-            return _modules[(row * ModuleCount) + column];
+            return ModuleBits.Get(Row(row), column);
         }
     }
 
-    /// <summary>
-    /// The row as a string of '1' (dark) and '0' (light). Test-friendly, and the form every
-    /// published symbology reference uses.
-    /// </summary>
-    public string ToModuleString(int row = 0)
-    {
-        if (row < 0 || row >= RowCount)
-            throw new ArgumentOutOfRangeException(nameof(row), row,
-                $"Row must be between 0 and {RowCount - 1}.");
+    /// <summary>One row, packed as <see cref="ModuleBits"/> describes.</summary>
+    internal ReadOnlySpan<ulong> Row(int row) => _rows.AsSpan(row * _wordsPerRow, _wordsPerRow);
 
-        return string.Create(ModuleCount, (_modules, row, ModuleCount), static (span, state) =>
-        {
-            var (modules, r, columns) = state;
-            for (var i = 0; i < columns; i++)
-                span[i] = modules[(r * columns) + i] ? '1' : '0';
-        });
-    }
+    /// <summary>
+    /// The row as a string of '1' (dark) and '0' (light), the form every published symbology
+    /// reference uses. For the tests.
+    /// </summary>
+    internal string ToModuleString(int row = 0) => string.Create(ModuleCount, (Pattern: this, row), static (span, state) =>
+    {
+        var bits = state.Pattern.Row(state.row);
+        for (var i = 0; i < span.Length; i++)
+            span[i] = ModuleBits.Get(bits, i) ? '1' : '0';
+    });
+
+    /// <summary>
+    /// The symbology and size, for logs. The value is left out on purpose: QR content is often a
+    /// link with a token in it or a Wi-Fi password.
+    /// </summary>
+    public override string ToString() => IsMatrix
+        ? $"{Symbology} {ModuleCount}x{RowCount}, quiet zone {QuietZoneModules}"
+        : $"{Symbology} {ModuleCount} modules, quiet zone {QuietZoneModules}";
 }

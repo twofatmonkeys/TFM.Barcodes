@@ -275,4 +275,73 @@ public class ValidationTests
         Assert.Throws<BarcodeException>(
             () => Barcode.Encode("TEST", (BarcodeSymbology)999));
     }
+
+    [Theory]
+    [InlineData(BarcodeSymbology.Itf, "-")]
+    [InlineData(BarcodeSymbology.Itf, "- -")]
+    [InlineData(BarcodeSymbology.Ean13, "-")]
+    [InlineData(BarcodeSymbology.Codabar, "AB")]
+    [InlineData(BarcodeSymbology.Codabar, "cd")]
+    public void A_value_with_no_data_left_after_normalising_is_rejected(BarcodeSymbology symbology, string value)
+    {
+        Assert.Throws<BarcodeException>(() => Barcode.Encode(value, symbology));
+    }
+
+    [Theory]
+    [InlineData(-1)]
+    [InlineData(0)]
+    [InlineData(1)]
+    [InlineData(4)]
+    public void A_wide_ratio_other_than_two_or_three_is_rejected_for_every_symbology(int ratio)
+    {
+        var options = new BarcodeOptions { WideRatio = ratio };
+
+        Assert.Throws<BarcodeException>(() => Barcode.Encode("1234", BarcodeSymbology.Itf, options));
+        Assert.Throws<BarcodeException>(() => Barcode.Encode("1234", BarcodeSymbology.Qr, options));
+    }
+
+    [Fact]
+    public void The_wide_ratio_is_ignored_where_there_are_no_wide_elements()
+    {
+        Assert.Equal(
+            Barcode.Encode("TEST", BarcodeSymbology.Code128).ToModuleString(),
+            Barcode.Encode("TEST", BarcodeSymbology.Code128, new BarcodeOptions { WideRatio = 3 }).ToModuleString());
+    }
+
+    [Theory]
+    [InlineData(BarcodeSymbology.Qr, "Qr 21x21, quiet zone 4")]
+    [InlineData(BarcodeSymbology.Code39, "Code39 116 modules, quiet zone 10")]
+    public void ToString_describes_the_symbol_without_its_value(BarcodeSymbology symbology, string expected)
+    {
+        // A QR code is often a link with a token in it, and this ends up in logs.
+        Assert.Equal(expected, Barcode.Encode("SECRET1", symbology).ToString());
+    }
+
+    [Fact]
+    public void A_negative_quiet_zone_is_rejected()
+    {
+        var ex = Assert.Throws<BarcodeException>(() => Barcode.Encode("TEST", BarcodeSymbology.Code128,
+            new BarcodeOptions { QuietZoneModules = -1 }));
+        Assert.Contains("uiet zone", ex.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void A_very_long_Code128_value_keeps_a_correct_checksum()
+    {
+        // Position-weighted sums pass the 32-bit limit somewhere past 6,000 symbols.
+        var value = new string('z', 20_000);
+        Assert.Equal(value, LinearDecoder.Decode(Barcode.Encode(value, BarcodeSymbology.Code128)));
+    }
+
+    [Fact]
+    public void Qr_rejects_text_that_is_not_valid_unicode()
+    {
+        // Half of a surrogate pair. Encoding U+FFFD in its place would make a symbol that scans, but
+        // as different data. (These cannot be theory arguments: an attribute stores text as UTF-8,
+        // which makes the same replacement.)
+        foreach (var value in new[] { "a\uD83Db", "\uDE00", "a\uD83D" })
+            Assert.Throws<BarcodeException>(() => Barcode.Encode(value, BarcodeSymbology.Qr));
+
+        Assert.Equal("a\uD83D\uDE00b", QrDecoder.Decode(Barcode.Encode("a\uD83D\uDE00b", BarcodeSymbology.Qr)).Text);
+    }
 }

@@ -1,176 +1,208 @@
+using System.Runtime.InteropServices;
+
 namespace TFM.Barcodes;
 
+/// <summary>One pixel, in the byte order PNG stores.</summary>
+[StructLayout(LayoutKind.Sequential, Pack = 1)]
+internal readonly record struct Rgba(byte R, byte G, byte B, byte A);
+
 /// <summary>
-/// Renders a styled QR symbol to a straight-alpha RGBA canvas. Shapes are drawn by 4x4
-/// supersampling - sixteen inside-or-outside tests per pixel, boolean-OR'd before filtering, so
-/// touching shapes union seamlessly and edges come out anti-aliased.
+/// Renders a styled QR symbol as rows of straight-alpha pixels. Shapes are drawn by 4x4
+/// supersampling - sixteen inside-or-outside tests per pixel - so edges come out anti-aliased.
 /// </summary>
-internal static class QrStyleRasterizer
+/// <remarks>
+/// Every module of one shape is the same picture, so each distinct shape is sampled once and then
+/// copied into place. That leaves one byte a pixel saying what is there and how much of the pixel it
+/// covers. The byte doubles as an index into <see cref="Palette"/>, which is all a PNG needs unless
+/// there is a gradient or a logo; then the colours are worked out a row at a time.
+/// </remarks>
+internal sealed class QrStyleRasterizer
 {
-    /// <summary>Renders the full canvas, caption band included.</summary>
-    public static (byte[] Rgba, int Width, int Height) Render(BarcodePattern pattern, BarcodeRenderOptions options)
+    /// <summary>How many of a pixel's sixteen samples are inside a shape.</summary>
+    private const byte FullCoverage = 16;
+
+    // A coverage byte holds the sample count in its low five bits and what was drawn above them. No
+    // two shapes share a pixel, so one of each is enough.
+    private const byte DataClass = 0;
+    private const byte EyeFrameClass = 1 << 5;
+    private const byte EyeBallClass = 2 << 5;
+    private const byte ClassMask = 3 << 5;
+
+    private readonly QrStyledLayout _styled;
+    private readonly BarcodeLayout _layout;
+    private readonly byte[] _coverage;
+
+    private readonly Rgba _background;
+    private readonly Rgba _foreground;
+
+    private readonly Rgba[] _flat = new Rgba[3 << 5];
+    private readonly GradientPaint? _gradient;
+    private readonly bool _gradientFrames;
+    private readonly bool _gradientBalls;
+
+    private readonly CaptionRasterizer? _caption;
+    private readonly PlacedLogo? _logo;
+
+    /// <exception cref="ArgumentOutOfRangeException">The image is too large to rasterise.</exception>
+    public QrStyleRasterizer(BarcodePattern pattern, BarcodeRenderOptions options)
     {
-        var styled = new QrStyledLayout(pattern, options);
-        var layout = styled.Base;
-        int width = layout.Width, height = layout.Height;
+        _styled = new QrStyledLayout(pattern, options);
+        _layout = _styled.Base;
 
-        // Coverage counts subsample hits (0 to 16); the class says which colour the pixel takes.
-        // Shapes of different classes never overlap, so the class rides along with the coverage.
-        var coverage = new byte[width * height];
-        var colorClass = new byte[width * height];
+        if ((long)Width * _layout.SymbolHeight > Array.MaxLength)
+            throw new ArgumentOutOfRangeException(nameof(options.ModuleSize), options.ModuleSize,
+                $"A styled image of {Width} x {Height} pixels is too large to draw.");
 
-        RasterizeDataModules(styled, coverage, colorClass, width, height);
-        RasterizeEyes(styled, coverage, colorClass, width, height);
+        var style = _styled.Style;
+        IsOpaque = options.Background is not null;
+        _background = options.Background is null ? default : Opaque(options.Background);
+        _foreground = Opaque(options.Foreground);
 
-        var rgba = Compose(styled, options, coverage, colorClass, width, height);
+        _flat[0] = _background;
+        FillFlatColours(DataClass, _foreground);
+        FillFlatColours(EyeFrameClass, style.EyeFrameColor is null ? _foreground : Opaque(style.EyeFrameColor));
+        FillFlatColours(EyeBallClass, style.EyeBallColor is null ? _foreground : Opaque(style.EyeBallColor));
 
-        if (layout.HasCaption)
+        if (style.Gradient is not null)
         {
-            var (r, g, b) = HexColor.Parse(options.Foreground);
-            CaptionRasterizer.Draw(layout, pattern.Caption!, (x, y, size) =>
-            {
-                for (var py = Math.Max(y, 0); py < Math.Min(y + size, height); py++)
-                {
-                    for (var px = Math.Max(x, 0); px < Math.Min(x + size, width); px++)
-                    {
-                        var o = ((py * width) + px) * 4;
-                        rgba[o] = r;
-                        rgba[o + 1] = g;
-                        rgba[o + 2] = b;
-                        rgba[o + 3] = 255;
-                    }
-                }
-            });
+            _gradient = new GradientPaint(_styled, style.Gradient);
+            _gradientFrames = style.EyeFrameColor is null;
+            _gradientBalls = style.EyeBallColor is null;
         }
 
-        if (styled.Style.Logo is { } logo)
-            CompositeLogo(styled, logo, rgba, width, height);
+        if (_layout.HasCaption)
+            _caption = new CaptionRasterizer(_layout, pattern.Caption!);
+        if (style.Logo is { } logo)
+            _logo = PlacedLogo.Create(_styled, logo);
 
-        return (rgba, width, height);
+        _coverage = new byte[Width * _layout.SymbolHeight];
+        DrawDataModules();
+        DrawEyes();
     }
 
-    // ---- Module shapes -----------------------------------------------------------------------
+    public int Width => _layout.Width;
 
-    private const byte DataClass = 0;
-    private const byte EyeFrameClass = 1;
-    private const byte EyeBallClass = 2;
+    public int Height => _layout.Height;
 
-    private static void RasterizeDataModules(QrStyledLayout styled, byte[] coverage, byte[] colorClass,
-        int width, int height)
+    /// <summary>True when every pixel has full alpha.</summary>
+    public bool IsOpaque { get; }
+
+    /// <summary>True when every pixel is in <see cref="Palette"/>.</summary>
+    public bool HasFlatColours => _gradient is null && _logo is null;
+
+    /// <summary>
+    /// The finished pixel for every coverage byte that takes a flat colour. A few entries are never
+    /// used.
+    /// </summary>
+    public ReadOnlySpan<Rgba> Palette => _flat;
+
+    // ---- Shapes ------------------------------------------------------------------------------
+
+    private void DrawDataModules()
     {
-        var m = styled.Module;
-        var radius = styled.Radius;
+        var m = _styled.Module;
+        var radius = _styled.Radius;
 
-        switch (styled.Style.ModuleShape)
+        switch (_styled.Style.ModuleShape)
         {
             case QrModuleShape.Square:
-                foreach (var (c0, c1, row) in styled.DarkDataRuns())
-                    FillRect(coverage, colorClass, width, height, styled.X(c0), styled.Y(row), (c1 - c0 + 1) * m, m, DataClass);
+                foreach (var (c0, c1, row) in _styled.DarkDataRuns())
+                {
+                    var width = (c1 - c0 + 1) * m;
+                    for (var y = 0; y < m; y++)
+                        _coverage.AsSpan(((_styled.Y(row) + y) * Width) + _styled.X(c0), width).Fill(FullCoverage);
+                }
                 break;
 
             case QrModuleShape.Rounded:
-                foreach (var (c0, c1, row) in styled.DarkDataRuns())
-                {
-                    for (var column = c0; column <= c1; column++)
-                    {
-                        SampleCell(coverage, colorClass, width, height, styled.X(column), styled.Y(row), m, DataClass,
-                            (u, v) => InRoundedRect(u, v, m, m, radius, radius, radius, radius));
-                    }
-                }
+                StampEveryModule(Sample(m, DataClass, (u, v) => InRoundedRect(u, v, m, m, radius, radius, radius, radius)));
                 break;
 
             case QrModuleShape.Dot:
-                var dotRadius = styled.DotRadius;
-                foreach (var (c0, c1, row) in styled.DarkDataRuns())
-                {
-                    for (var column = c0; column <= c1; column++)
-                    {
-                        SampleCell(coverage, colorClass, width, height, styled.X(column), styled.Y(row), m, DataClass,
-                            (u, v) => Dist2(u, v, m / 2.0, m / 2.0) <= dotRadius * dotRadius);
-                    }
-                }
+                var dotRadius = _styled.DotRadius;
+                StampEveryModule(Sample(m, DataClass, (u, v) => Dist2(u, v, m / 2.0, m / 2.0) <= dotRadius * dotRadius));
                 break;
 
             case QrModuleShape.Connected:
-                RasterizeConnected(styled, coverage, colorClass, width, height);
+                DrawConnected();
                 break;
         }
     }
 
-    private static void RasterizeConnected(QrStyledLayout styled, byte[] coverage, byte[] colorClass,
-        int width, int height)
+    private void StampEveryModule(byte[] stamp)
     {
-        var m = styled.Module;
-        var radius = styled.Radius;
-
-        foreach (var (c0, c1, row) in styled.DarkDataRuns())
+        foreach (var (c0, c1, row) in _styled.DarkDataRuns())
         {
             for (var column = c0; column <= c1; column++)
-            {
-                var nw = styled.IsConvexCorner(column, row, QrCorner.NW) ? radius : 0;
-                var ne = styled.IsConvexCorner(column, row, QrCorner.NE) ? radius : 0;
-                var se = styled.IsConvexCorner(column, row, QrCorner.SE) ? radius : 0;
-                var sw = styled.IsConvexCorner(column, row, QrCorner.SW) ? radius : 0;
+                Stamp(stamp, _styled.Module, _styled.X(column), _styled.Y(row));
+        }
+    }
 
-                if (nw == 0 && ne == 0 && se == 0 && sw == 0)
+    private void DrawConnected()
+    {
+        // One stamp for each combination of rounded corners, and one for each combination of fillets,
+        // sampled the first time it is needed.
+        var modules = new byte[]?[16];
+        var fillets = new byte[]?[16];
+        var m = _styled.Module;
+        var radius = _styled.Radius;
+
+        for (var row = 0; row < _styled.Size; row++)
+        {
+            for (var column = 0; column < _styled.Size; column++)
+            {
+                byte[] stamp;
+                if (_styled.IsPaintableDark(column, row))
                 {
-                    // Fully flush on every corner - a plain square, no sampling needed.
-                    FillRect(coverage, colorClass, width, height, styled.X(column), styled.Y(row), m, m, DataClass);
-                    continue;
+                    var corners = Corners(column, row, _styled.IsConvexCorner);
+                    stamp = modules[corners] ??= Sample(m, DataClass, (u, v) => InRoundedRect(u, v, m, m,
+                        (corners & 1) != 0 ? radius : 0, (corners & 2) != 0 ? radius : 0,
+                        (corners & 4) != 0 ? radius : 0, (corners & 8) != 0 ? radius : 0));
+                }
+                else
+                {
+                    // Concave fillets in the light cells, mirroring the SVG writer's second pass.
+                    var corners = radius > 0 ? Corners(column, row, _styled.HasConcaveFillet) : 0;
+                    if (corners == 0)
+                        continue;
+
+                    stamp = fillets[corners] ??= Sample(m, DataClass, (u, v) => InFillets(u, v, m, radius, corners), convex: false);
                 }
 
-                SampleCell(coverage, colorClass, width, height, styled.X(column), styled.Y(row), m, DataClass,
-                    (u, v) => InRoundedRect(u, v, m, m, nw, ne, se, sw));
-            }
-        }
-
-        if (radius <= 0)
-            return;
-
-        // Concave fillets in the light cells, mirroring the SVG writer's second pass.
-        for (var row = 0; row < styled.Size; row++)
-        {
-            for (var column = 0; column < styled.Size; column++)
-            {
-                var nw = styled.HasConcaveFillet(column, row, QrCorner.NW);
-                var ne = styled.HasConcaveFillet(column, row, QrCorner.NE);
-                var se = styled.HasConcaveFillet(column, row, QrCorner.SE);
-                var sw = styled.HasConcaveFillet(column, row, QrCorner.SW);
-
-                if (!nw && !ne && !se && !sw)
-                    continue;
-
-                SampleCell(coverage, colorClass, width, height, styled.X(column), styled.Y(row), m, DataClass,
-                    (u, v) =>
-                        (nw && u <= radius && v <= radius && Dist2(u, v, radius, radius) >= radius * radius)
-                        || (ne && u >= m - radius && v <= radius && Dist2(u, v, m - radius, radius) >= radius * radius)
-                        || (se && u >= m - radius && v >= m - radius && Dist2(u, v, m - radius, m - radius) >= radius * radius)
-                        || (sw && u <= radius && v >= m - radius && Dist2(u, v, radius, m - radius) >= radius * radius));
+                Stamp(stamp, m, _styled.X(column), _styled.Y(row));
             }
         }
     }
 
-    // ---- Eyes --------------------------------------------------------------------------------
+    /// <summary>One bit for each corner that satisfies the rule, in <see cref="QrCorner"/> order.</summary>
+    private static int Corners(int column, int row, Func<int, int, QrCorner, bool> rule) =>
+        (rule(column, row, QrCorner.NW) ? 1 : 0)
+        | (rule(column, row, QrCorner.NE) ? 2 : 0)
+        | (rule(column, row, QrCorner.SE) ? 4 : 0)
+        | (rule(column, row, QrCorner.SW) ? 8 : 0);
 
-    private static void RasterizeEyes(QrStyledLayout styled, byte[] coverage, byte[] colorClass,
-        int width, int height)
+    private void DrawEyes()
     {
-        var m = styled.Module;
-        var style = styled.Style;
+        var m = _styled.Module;
+        var style = _styled.Style;
 
-        foreach (var (column, row) in styled.EyeOrigins())
+        // The frame is one continuous ring over the whole 7x7 box - a shape, not 24 modules. The hole
+        // lies entirely within the outer shape, so its samples can simply be taken away.
+        var frame = Sample(7 * m, EyeFrameClass, EyeShapePredicate(style.EyeFrameShape, style.CornerRadius, 7.0 * m));
+        var hole = Sample(5 * m, DataClass, EyeShapePredicate(style.EyeFrameShape, style.CornerRadius, 5.0 * m));
+        for (var i = 0; i < hole.Length; i++)
         {
-            int ex = styled.X(column), ey = styled.Y(row);
+            ref var pixel = ref frame[(((i / (5 * m)) + m) * 7 * m) + (i % (5 * m)) + m];
+            pixel = pixel == (EyeFrameClass | hole[i]) ? (byte)0 : (byte)(pixel - hole[i]);
+        }
 
-            // The frame is one continuous ring over the whole 7x7 box - a shape, not 24 modules.
-            var frameInside = EyeShapePredicate(style.EyeFrameShape, style.CornerRadius, 7.0 * m);
-            var holeInside = EyeShapePredicate(style.EyeFrameShape, style.CornerRadius, 5.0 * m);
-            SampleCell(coverage, colorClass, width, height, ex, ey, 7 * m, EyeFrameClass,
-                (u, v) => frameInside(u, v) && !holeInside(u - m, v - m));
+        var ball = Sample(3 * m, EyeBallClass, EyeShapePredicate(style.EyeBallShape, style.CornerRadius, 3.0 * m));
 
-            var ballInside = EyeShapePredicate(style.EyeBallShape, style.CornerRadius, 3.0 * m);
-            SampleCell(coverage, colorClass, width, height, ex + (2 * m), ey + (2 * m), 3 * m, EyeBallClass,
-                ballInside);
+        foreach (var (column, row) in _styled.EyeOrigins())
+        {
+            // The ball goes second: the frame's stamp is blank where the ball sits.
+            Stamp(frame, 7 * m, _styled.X(column), _styled.Y(row));
+            Stamp(ball, 3 * m, _styled.X(column + 2), _styled.Y(row + 2));
         }
     }
 
@@ -212,211 +244,217 @@ internal static class QrStyleRasterizer
         return true;
     }
 
+    /// <summary>
+    /// The little webs that turn a stair-step inner corner into a curve: inside the corner's square,
+    /// but outside the circle that rounds it.
+    /// </summary>
+    private static bool InFillets(double u, double v, double side, double radius, int corners) =>
+        ((corners & 1) != 0 && u <= radius && v <= radius && Dist2(u, v, radius, radius) >= radius * radius)
+        || ((corners & 2) != 0 && u >= side - radius && v <= radius && Dist2(u, v, side - radius, radius) >= radius * radius)
+        || ((corners & 4) != 0 && u >= side - radius && v >= side - radius && Dist2(u, v, side - radius, side - radius) >= radius * radius)
+        || ((corners & 8) != 0 && u <= radius && v >= side - radius && Dist2(u, v, radius, side - radius) >= radius * radius);
+
     private static double Dist2(double u, double v, double cx, double cy) =>
         ((u - cx) * (u - cx)) + ((v - cy) * (v - cy));
 
     // ---- Sampling ----------------------------------------------------------------------------
 
     /// <summary>
-    /// Supersamples one cell: sixteen subsample points per pixel, coverage kept as the maximum so
-    /// overlapping passes (which never cross colour classes) cannot fight.
+    /// Supersamples one square shape into a stamp of coverage bytes. When a shape is convex, a pixel
+    /// whose four outermost samples are inside it must be covered completely, which saves testing
+    /// most of the pixels of a large shape sixteen times.
     /// </summary>
-    private static void SampleCell(byte[] coverage, byte[] colorClass, int width, int height,
-        int x0, int y0, int size, byte cls, Func<double, double, bool> inside)
+    private static byte[] Sample(int size, byte cls, Func<double, double, bool> inside, bool convex = true)
     {
-        var yEnd = Math.Min(y0 + size, height);
-        var xEnd = Math.Min(x0 + size, width);
-
-        for (var py = Math.Max(y0, 0); py < yEnd; py++)
+        var stamp = new byte[size * size];
+        for (var i = 0; i < stamp.Length; i++)
         {
-            for (var px = Math.Max(x0, 0); px < xEnd; px++)
+            var (y, x) = Math.DivRem(i, size);
+            if (convex && inside(x + 0.125, y + 0.125) && inside(x + 0.875, y + 0.125)
+                && inside(x + 0.125, y + 0.875) && inside(x + 0.875, y + 0.875))
             {
-                var count = 0;
-                for (var sy = 0; sy < 4; sy++)
-                {
-                    var v = py - y0 + ((sy + 0.5) / 4);
-                    for (var sx = 0; sx < 4; sx++)
-                    {
-                        if (inside(px - x0 + ((sx + 0.5) / 4), v))
-                            count++;
-                    }
-                }
+                stamp[i] = (byte)(FullCoverage | cls);
+                continue;
+            }
 
-                if (count == 0)
-                    continue;
-
-                var index = (py * width) + px;
-                if (count > coverage[index])
+            var count = 0;
+            for (var sy = 0; sy < 4; sy++)
+            {
+                var v = y + ((sy + 0.5) / 4);
+                for (var sx = 0; sx < 4; sx++)
                 {
-                    coverage[index] = (byte)count;
-                    colorClass[index] = cls;
+                    if (inside(x + ((sx + 0.5) / 4), v))
+                        count++;
                 }
             }
+
+            if (count > 0)
+                stamp[i] = (byte)(count | cls);
+        }
+        return stamp;
+    }
+
+    private void Stamp(byte[] stamp, int size, int x, int y)
+    {
+        for (var row = 0; row < size; row++)
+            stamp.AsSpan(row * size, size).CopyTo(_coverage.AsSpan(((y + row) * Width) + x));
+    }
+
+    // ---- Colour ------------------------------------------------------------------------------
+
+    /// <summary>Draws one row as indexes into <see cref="Palette"/>, onto a row of zeroes.</summary>
+    public void DrawPalettedRow(int y, Span<byte> row)
+    {
+        if (y < _layout.SymbolHeight)
+        {
+            _coverage.AsSpan(y * Width, Width).CopyTo(row);
+            return;
+        }
+
+        var column = 0;
+        while (_caption is not null && _caption.NextRunAt(y, ref column, out var x, out var width))
+            row.Slice(x, width).Fill(DataClass | FullCoverage);
+    }
+
+    /// <summary>Draws one row of the finished image, whatever its colours.</summary>
+    public void DrawRow(int y, Span<Rgba> row)
+    {
+        row.Fill(_background);
+
+        if (y < _layout.SymbolHeight)
+            DrawSymbolRow(y, row);
+
+        var column = 0;
+        while (_caption is not null && _caption.NextRunAt(y, ref column, out var x, out var width))
+            row.Slice(x, width).Fill(_foreground);
+
+        _logo?.DrawRow(y, row);
+    }
+
+    private void DrawSymbolRow(int y, Span<Rgba> row)
+    {
+        var coverage = _coverage.AsSpan(y * Width, Width);
+        for (var x = 0; x < coverage.Length; x++)
+        {
+            var cover = coverage[x];
+            if (cover == 0)
+                continue;
+
+            var graded = _gradient is not null && (cover & ClassMask) switch
+            {
+                EyeFrameClass => _gradientFrames,
+                EyeBallClass => _gradientBalls,
+                _ => true,
+            };
+
+            row[x] = graded
+                ? Over(_background, _gradient!.At(x + 0.5, y + 0.5), Alpha(cover & ~ClassMask))
+                : _flat[cover];
         }
     }
 
-    private static void FillRect(byte[] coverage, byte[] colorClass, int width, int height,
-        int x, int y, int w, int h, byte cls)
+    private void FillFlatColours(byte cls, Rgba colour)
     {
-        var yEnd = Math.Min(y + h, height);
-        var xEnd = Math.Min(x + w, width);
-
-        for (var py = Math.Max(y, 0); py < yEnd; py++)
-        {
-            for (var px = Math.Max(x, 0); px < xEnd; px++)
-            {
-                var index = (py * width) + px;
-                coverage[index] = 16;
-                colorClass[index] = cls;
-            }
-        }
+        for (var count = 1; count <= FullCoverage; count++)
+            _flat[cls | count] = Over(_background, colour, Alpha(count));
     }
 
-    // ---- Colour and compositing --------------------------------------------------------------
+    /// <summary>Sixteen samples make full opacity; round half up on the way to 255ths.</summary>
+    private static int Alpha(int count) => ((count * 255) + 8) / FullCoverage;
 
-    private static byte[] Compose(QrStyledLayout styled, BarcodeRenderOptions options,
-        byte[] coverage, byte[] colorClass, int width, int height)
+    private static Rgba Opaque(string colour)
     {
-        var rgba = new byte[width * height * 4];
-
-        if (options.Background is not null)
-        {
-            var (br, bg, bb) = HexColor.Parse(options.Background);
-            for (var i = 0; i < width * height; i++)
-            {
-                rgba[i * 4] = br;
-                rgba[(i * 4) + 1] = bg;
-                rgba[(i * 4) + 2] = bb;
-                rgba[(i * 4) + 3] = 255;
-            }
-        }
-
-        var style = styled.Style;
-        var foreground = HexColor.Parse(options.Foreground);
-        (byte R, byte G, byte B)? frameColor = style.EyeFrameColor is null ? null : HexColor.Parse(style.EyeFrameColor);
-        (byte R, byte G, byte B)? ballColor = style.EyeBallColor is null ? null : HexColor.Parse(style.EyeBallColor);
-
-        var gradient = style.Gradient;
-        var start = gradient is null ? default : HexColor.Parse(gradient.StartColor);
-        var end = gradient is null ? default : HexColor.Parse(gradient.EndColor);
-        var line = styled.LinearGradientLine;
-        var radial = styled.RadialGradient;
-
-        for (var y = 0; y < height; y++)
-        {
-            for (var x = 0; x < width; x++)
-            {
-                var index = (y * width) + x;
-                var cover = coverage[index];
-                if (cover == 0)
-                    continue;
-
-                var color = colorClass[index] switch
-                {
-                    EyeFrameClass when frameColor is { } c => c,
-                    EyeBallClass when ballColor is { } c => c,
-                    _ when gradient is not null => GradientAt(x + 0.5, y + 0.5, line, radial, start, end),
-                    _ => foreground,
-                };
-
-                // 16 subsample hits map to full opacity; round half up on the way to 255ths.
-                var alpha = ((cover * 255) + 8) / 16;
-                Over(rgba, index * 4, color.R, color.G, color.B, alpha);
-            }
-        }
-
-        return rgba;
+        var (r, g, b) = HexColor.Parse(colour);
+        return new Rgba(r, g, b, 255);
     }
 
     /// <summary>
-    /// Colour at a canvas point, interpolating the two stops component-wise in sRGB - the same
-    /// interpolation SVG uses, so the two writers paint the same picture.
+    /// Straight-alpha source-over with integer round-half-up arithmetic. Takes the colour from
+    /// <paramref name="source"/> and the alpha separately.
     /// </summary>
-    private static (byte R, byte G, byte B) GradientAt(double x, double y,
-        (double X1, double Y1, double X2, double Y2)? line,
-        (double Cx, double Cy, double R)? radial,
-        (byte R, byte G, byte B) start, (byte R, byte G, byte B) end)
+    private static Rgba Over(Rgba under, Rgba source, int alpha)
     {
-        double t;
-        if (line is { } l)
-        {
-            var dx = l.X2 - l.X1;
-            var dy = l.Y2 - l.Y1;
-            var lengthSquared = (dx * dx) + (dy * dy);
-            t = lengthSquared <= 0 ? 0 : (((x - l.X1) * dx) + ((y - l.Y1) * dy)) / lengthSquared;
-        }
-        else if (radial is { } r)
-        {
-            t = r.R <= 0 ? 0 : Math.Sqrt(Dist2(x, y, r.Cx, r.Cy)) / r.R;
-        }
-        else
-        {
-            t = 0;
-        }
+        if (alpha <= 0)
+            return under;
+        if (alpha >= 255 || under.A == 0)
+            return source with { A = (byte)alpha };
 
-        t = Math.Clamp(t, 0, 1);
-        return (
-            (byte)Math.Round(start.R + (t * (end.R - start.R))),
-            (byte)Math.Round(start.G + (t * (end.G - start.G))),
-            (byte)Math.Round(start.B + (t * (end.B - start.B))));
+        // Alpha scaled by 255, which keeps everything in integers.
+        var below = under.A * (255 - alpha);
+        var above = alpha * 255;
+        var total = above + below;
+        return new Rgba(
+            (byte)(((source.R * above) + (under.R * below) + (total / 2)) / total),
+            (byte)(((source.G * above) + (under.G * below) + (total / 2)) / total),
+            (byte)(((source.B * above) + (under.B * below) + (total / 2)) / total),
+            (byte)((total + 127) / 255));
     }
 
-    /// <summary>Straight-alpha source-over with integer round-half-up arithmetic.</summary>
-    private static void Over(byte[] rgba, int offset, int r, int g, int b, int a)
+    /// <summary>
+    /// The gradient's colour at any point, interpolating the two stops component-wise in sRGB - the
+    /// same interpolation SVG uses, so the two writers paint the same picture.
+    /// </summary>
+    private sealed class GradientPaint(QrStyledLayout styled, QrGradient gradient)
     {
-        if (a <= 0)
-            return;
+        private readonly (double X1, double Y1, double X2, double Y2)? _line = styled.LinearGradientLine;
+        private readonly (double Cx, double Cy, double R)? _radial = styled.RadialGradient;
+        private readonly Rgba _start = Opaque(gradient.StartColor);
+        private readonly Rgba _end = Opaque(gradient.EndColor);
 
-        int dr = rgba[offset], dg = rgba[offset + 1], db = rgba[offset + 2], da = rgba[offset + 3];
-
-        if (a >= 255 || da == 0)
+        public Rgba At(double x, double y)
         {
-            rgba[offset] = (byte)r;
-            rgba[offset + 1] = (byte)g;
-            rgba[offset + 2] = (byte)b;
-            rgba[offset + 3] = (byte)Math.Max(a, da == 0 ? 0 : 255);
-            return;
-        }
+            double t = 0;
+            if (_line is { } line)
+            {
+                var dx = line.X2 - line.X1;
+                var dy = line.Y2 - line.Y1;
+                t = (((x - line.X1) * dx) + ((y - line.Y1) * dy)) / ((dx * dx) + (dy * dy));
+            }
+            else if (_radial is { } radial)
+            {
+                t = Math.Sqrt(Dist2(x, y, radial.Cx, radial.Cy)) / radial.R;
+            }
 
-        // outA255 is the result alpha scaled by 255, which keeps everything in integers.
-        var outA255 = (a * 255) + (da * (255 - a));
-        rgba[offset] = (byte)((((r * a * 255) + (dr * da * (255 - a))) + (outA255 / 2)) / outA255);
-        rgba[offset + 1] = (byte)((((g * a * 255) + (dg * da * (255 - a))) + (outA255 / 2)) / outA255);
-        rgba[offset + 2] = (byte)((((b * a * 255) + (db * da * (255 - a))) + (outA255 / 2)) / outA255);
-        rgba[offset + 3] = (byte)((outA255 + 127) / 255);
+            t = Math.Clamp(t, 0, 1);
+            return new Rgba(
+                (byte)Math.Round(_start.R + (t * (_end.R - _start.R))),
+                (byte)Math.Round(_start.G + (t * (_end.G - _start.G))),
+                (byte)Math.Round(_start.B + (t * (_end.B - _start.B))),
+                255);
+        }
     }
 
     // ---- Logo --------------------------------------------------------------------------------
 
-    private static void CompositeLogo(QrStyledLayout styled, QrLogo logo, byte[] rgba, int width, int height)
+    /// <summary>A logo decoded and scaled to its final size, and where it goes.</summary>
+    private sealed record PlacedLogo(byte[] Pixels, int Left, int Top, int Width, int Height)
     {
-        var box = styled.LogoRect!.Value;
-        var image = PngDecoder.Decode(logo.Png);
-
-        // Fit inside the box, aspect ratio preserved.
-        var scale = Math.Min(box.Side / image.Width, box.Side / image.Height);
-        var targetWidth = Math.Max(1, (int)Math.Round(image.Width * scale));
-        var targetHeight = Math.Max(1, (int)Math.Round(image.Height * scale));
-        var scaled = Resample(image.Rgba, image.Width, image.Height, targetWidth, targetHeight);
-
-        var left = (int)Math.Round(box.X + ((box.Side - targetWidth) / 2));
-        var top = (int)Math.Round(box.Y + ((box.Side - targetHeight) / 2));
-
-        for (var y = 0; y < targetHeight; y++)
+        public static PlacedLogo Create(QrStyledLayout styled, QrLogo logo)
         {
-            var py = top + y;
-            if (py < 0 || py >= height)
-                continue;
+            var box = styled.LogoRect!.Value;
+            var image = PngDecoder.Decode(logo.Png);
 
-            for (var x = 0; x < targetWidth; x++)
-            {
-                var px = left + x;
-                if (px < 0 || px >= width)
-                    continue;
+            // Fit inside the box, aspect ratio preserved.
+            var scale = Math.Min(box.Side / image.Width, box.Side / image.Height);
+            var width = Math.Max(1, (int)Math.Round(image.Width * scale));
+            var height = Math.Max(1, (int)Math.Round(image.Height * scale));
 
-                var s = ((y * targetWidth) + x) * 4;
-                Over(rgba, ((py * width) + px) * 4, scaled[s], scaled[s + 1], scaled[s + 2], scaled[s + 3]);
-            }
+            return new PlacedLogo(
+                Resample(image.Rgba, image.Width, image.Height, width, height),
+                (int)Math.Round(box.X + ((box.Side - width) / 2)),
+                (int)Math.Round(box.Y + ((box.Side - height) / 2)),
+                width, height);
+        }
+
+        public void DrawRow(int y, Span<Rgba> row)
+        {
+            if (y < Top || y >= Top + Height)
+                return;
+
+            var source = MemoryMarshal.Cast<byte, Rgba>(Pixels).Slice((y - Top) * Width, Width);
+            var target = row.Slice(Left, Width);
+            for (var x = 0; x < source.Length; x++)
+                target[x] = Over(target[x], source[x], source[x].A);
         }
     }
 
@@ -431,18 +469,8 @@ internal static class QrStyleRasterizer
         if (sourceWidth == targetWidth && sourceHeight == targetHeight)
             return rgba;
 
-        // Premultiply into doubles once, everything normalised to 0..1.
-        var premultiplied = new double[sourceWidth * sourceHeight * 4];
-        for (var i = 0; i < sourceWidth * sourceHeight; i++)
-        {
-            var a = rgba[(i * 4) + 3] / 255.0;
-            premultiplied[i * 4] = rgba[i * 4] / 255.0 * a;
-            premultiplied[(i * 4) + 1] = rgba[(i * 4) + 1] / 255.0 * a;
-            premultiplied[(i * 4) + 2] = rgba[(i * 4) + 2] / 255.0 * a;
-            premultiplied[(i * 4) + 3] = a;
-        }
-
         var shrinking = targetWidth <= sourceWidth && targetHeight <= sourceHeight;
+        var source = MemoryMarshal.Cast<byte, Rgba>(rgba);
         var result = new byte[targetWidth * targetHeight * 4];
         Span<double> pixel = stackalloc double[4];
 
@@ -453,9 +481,9 @@ internal static class QrStyleRasterizer
                 pixel.Clear();
 
                 if (shrinking)
-                    BoxSample(premultiplied, sourceWidth, sourceHeight, targetWidth, targetHeight, dx, dy, pixel);
+                    BoxSample(source, sourceWidth, sourceHeight, targetWidth, targetHeight, dx, dy, pixel);
                 else
-                    BilinearSample(premultiplied, sourceWidth, sourceHeight, targetWidth, targetHeight, dx, dy, pixel);
+                    BilinearSample(source, sourceWidth, sourceHeight, targetWidth, targetHeight, dx, dy, pixel);
 
                 // Un-premultiply back to straight alpha.
                 var o = (((dy * targetWidth) + dx) * 4);
@@ -473,7 +501,7 @@ internal static class QrStyleRasterizer
         return result;
     }
 
-    private static void BoxSample(double[] premultiplied, int sourceWidth, int sourceHeight,
+    private static void BoxSample(ReadOnlySpan<Rgba> source, int sourceWidth, int sourceHeight,
         int targetWidth, int targetHeight, int dx, int dy, Span<double> pixel)
     {
         // The destination pixel maps to a source rectangle; every source pixel contributes in
@@ -496,11 +524,7 @@ internal static class QrStyleRasterizer
                 if (weight <= 0)
                     continue;
 
-                var s = ((sy * sourceWidth) + sx) * 4;
-                pixel[0] += premultiplied[s] * weight;
-                pixel[1] += premultiplied[s + 1] * weight;
-                pixel[2] += premultiplied[s + 2] * weight;
-                pixel[3] += premultiplied[s + 3] * weight;
+                AddPremultiplied(source[(sy * sourceWidth) + sx], weight, pixel);
                 total += weight;
             }
         }
@@ -512,7 +536,7 @@ internal static class QrStyleRasterizer
         }
     }
 
-    private static void BilinearSample(double[] premultiplied, int sourceWidth, int sourceHeight,
+    private static void BilinearSample(ReadOnlySpan<Rgba> source, int sourceWidth, int sourceHeight,
         int targetWidth, int targetHeight, int dx, int dy, Span<double> pixel)
     {
         var sx = Math.Clamp(((dx + 0.5) * sourceWidth / targetWidth) - 0.5, 0, sourceWidth - 1);
@@ -525,14 +549,27 @@ internal static class QrStyleRasterizer
         var fx = sx - x0;
         var fy = sy - y0;
 
+        Span<double> top = stackalloc double[4];
+        Span<double> bottom = stackalloc double[4];
+        top.Clear();
+        bottom.Clear();
+        AddPremultiplied(source[(y0 * sourceWidth) + x0], 1 - fx, top);
+        AddPremultiplied(source[(y0 * sourceWidth) + x1], fx, top);
+        AddPremultiplied(source[(y1 * sourceWidth) + x0], 1 - fx, bottom);
+        AddPremultiplied(source[(y1 * sourceWidth) + x1], fx, bottom);
+
         for (var c = 0; c < 4; c++)
-        {
-            var top = ((1 - fx) * premultiplied[(((y0 * sourceWidth) + x0) * 4) + c])
-                + (fx * premultiplied[(((y0 * sourceWidth) + x1) * 4) + c]);
-            var bottom = ((1 - fx) * premultiplied[(((y1 * sourceWidth) + x0) * 4) + c])
-                + (fx * premultiplied[(((y1 * sourceWidth) + x1) * 4) + c]);
-            pixel[c] = ((1 - fy) * top) + (fy * bottom);
-        }
+            pixel[c] = ((1 - fy) * top[c]) + (fy * bottom[c]);
+    }
+
+    /// <summary>Adds a weighted pixel to a running total, normalised to 0..1 and premultiplied.</summary>
+    private static void AddPremultiplied(Rgba source, double weight, Span<double> total)
+    {
+        var alpha = source.A / 255.0;
+        total[0] += source.R / 255.0 * alpha * weight;
+        total[1] += source.G / 255.0 * alpha * weight;
+        total[2] += source.B / 255.0 * alpha * weight;
+        total[3] += alpha * weight;
     }
 
     private static byte ToByte(double value) => (byte)Math.Clamp(Math.Round(value * 255), 0, 255);

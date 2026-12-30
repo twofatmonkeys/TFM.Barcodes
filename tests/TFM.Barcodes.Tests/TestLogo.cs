@@ -1,7 +1,7 @@
 namespace TFM.Barcodes.Tests;
 
 /// <summary>
-/// A real 8-bit truecolor PNG fixture for logo tests, produced by the library's own styled writer
+/// A real 8-bit PNG fixture for logo tests, produced by the library's own styled writer
 /// so no binary blob needs to live in the repository.
 /// </summary>
 internal static class TestLogo

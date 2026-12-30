@@ -1,58 +1,82 @@
-using System.Text;
-
 namespace TFM.Barcodes.Symbologies;
 
-/// <summary>
-/// Assembles a linear symbol from the width tables the published symbology references use, so each
-/// encoder reads like its specification rather than like bit manipulation.
-/// </summary>
-internal sealed class LinearBuilder
+/// <summary>A short run of modules, packed with the first module in the lowest bit.</summary>
+/// <remarks>
+/// The encoders keep their width tables as the strings the specifications publish, so they can be
+/// checked against the page, and convert them to this form once.
+/// </remarks>
+internal readonly record struct ModuleSequence(uint Bits, int Length)
 {
-    private readonly StringBuilder _modules = new();
-
     /// <summary>
-    /// Appends a run-length pattern - "212222" means a 2-module bar, a 1-module space, a 2-module
-    /// bar and so on, always starting with a bar. This is the form Code 128, Code 93 and Codabar
-    /// tables are published in.
+    /// From run lengths - "212222" means a 2-module bar, a 1-module space and so on, always
+    /// starting with a bar. Code 128 and Code 93 are published this way.
     /// </summary>
-    public LinearBuilder AddRuns(string runLengths)
+    public static ModuleSequence FromRuns(string runLengths)
     {
-        var dark = true;
-        foreach (var digit in runLengths)
+        uint bits = 0;
+        var length = 0;
+        for (var i = 0; i < runLengths.Length; i++)
         {
-            var run = digit - '0';
-            _modules.Append(dark ? '1' : '0', run);
-            dark = !dark;
+            var run = runLengths[i] - '0';
+            if (i % 2 == 0)
+                bits |= ((1u << run) - 1) << length;
+            length += run;
         }
-        return this;
+        return new ModuleSequence(bits, length);
     }
 
     /// <summary>
-    /// Appends a straight module string of '1' (dark) and '0' (light). This is the form the EAN and
-    /// UPC digit tables are published in.
+    /// From narrow (n) and wide (w) elements, starting with a bar. Code 39, Codabar and
+    /// Interleaved 2 of 5 are published this way.
     /// </summary>
-    public LinearBuilder AddModules(string modules)
+    public static ModuleSequence FromElements(string elements, int wide) =>
+        FromRuns(elements.Replace('n', '1').Replace('w', (char)('0' + wide)));
+
+    /// <summary>From modules, '1' dark and '0' light. EAN and UPC are published this way.</summary>
+    public static ModuleSequence FromModules(string modules)
     {
-        _modules.Append(modules);
-        return this;
+        uint bits = 0;
+        for (var i = 0; i < modules.Length; i++)
+            bits |= (uint)(modules[i] - '0') << i;
+        return new ModuleSequence(bits, modules.Length);
     }
 
-    /// <summary>Appends a single run of one colour.</summary>
-    public LinearBuilder AddRun(bool dark, int length)
+    public static ModuleSequence[] AllFromRuns(string[] table) => Array.ConvertAll(table, FromRuns);
+
+    public static ModuleSequence[] AllFromModules(string[] table) => Array.ConvertAll(table, FromModules);
+
+    /// <summary>The same table at both supported wide ratios, indexed by the ratio.</summary>
+    public static ModuleSequence[][] AllFromElements(string[] table) =>
+    [
+        [], [],
+        Array.ConvertAll(table, elements => FromElements(elements, 2)),
+        Array.ConvertAll(table, elements => FromElements(elements, 3)),
+    ];
+}
+
+/// <summary>Assembles a linear symbol from module sequences.</summary>
+internal ref struct LinearBuilder(int expectedModules)
+{
+    private ulong[] _words = new ulong[ModuleBits.WordsFor(expectedModules)];
+    private int _length;
+
+    public void Add(ModuleSequence modules)
     {
-        _modules.Append(dark ? '1' : '0', length);
-        return this;
+        var word = _length >> 6;
+        var shift = _length & 63;
+        _length += modules.Length;
+
+        if (ModuleBits.WordsFor(_length) > _words.Length)
+            Array.Resize(ref _words, Math.Max(_words.Length * 2, ModuleBits.WordsFor(_length)));
+
+        _words[word] |= (ulong)modules.Bits << shift;
+        if (shift + modules.Length > 64)
+            _words[word + 1] = (ulong)modules.Bits >> (64 - shift);
     }
 
-    public int Length => _modules.Length;
+    /// <summary>One light module, the gap between characters in Code 39 and Codabar.</summary>
+    public void AddGap() => Add(new ModuleSequence(0, 1));
 
-    public BarcodePattern Build(BarcodeSymbology symbology, string value, string? caption, int quietZone)
-    {
-        var columns = _modules.Length;
-        var grid = new bool[columns];
-        for (var i = 0; i < columns; i++)
-            grid[i] = _modules[i] == '1';
-
-        return new BarcodePattern(symbology, value, grid, columns, rows: 1, caption, quietZone);
-    }
+    public readonly BarcodePattern Build(BarcodeSymbology symbology, string value, string? caption, int quietZone) =>
+        new(symbology, value, _words, _length, 1, caption, quietZone);
 }

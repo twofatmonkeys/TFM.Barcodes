@@ -188,6 +188,25 @@ public class QrTests
     }
 
     [Fact]
+    public void Encoding_from_many_threads_at_once_gives_the_same_symbols()
+    {
+        // Every version shares cached tables and pooled buffers, which hold whatever was there before.
+        var versions = Enumerable.Range(1, 40).ToArray();
+        string Encode(int version)
+        {
+            var pattern = Barcode.Encode("THREADS", BarcodeSymbology.Qr, new BarcodeOptions { QrVersion = version });
+            return string.Concat(Enumerable.Range(0, pattern.RowCount).Select(pattern.ToModuleString));
+        }
+
+        var parallel = Enumerable.Repeat(versions, 8).SelectMany(v => v).AsParallel().AsOrdered()
+            .WithDegreeOfParallelism(8).Select(Encode).ToArray();
+        var expected = versions.Select(Encode).ToArray();
+
+        for (var i = 0; i < parallel.Length; i++)
+            Assert.Equal(expected[i % 40], parallel[i]);
+    }
+
+    [Fact]
     public void Non_ascii_text_survives_as_utf8()
     {
         const string value = "Café - 21°C";

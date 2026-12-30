@@ -8,71 +8,66 @@ namespace TFM.Barcodes.Symbologies;
 /// second as the five spaces between them. That is why the digit count must be even, and why a
 /// value with an odd count is left-padded with a zero rather than rejected.
 /// </remarks>
-internal sealed class ItfEncoder : ISymbologyEncoder
+internal static class ItfEncoder
 {
-    private readonly BarcodeSymbology _symbology;
-
-    public ItfEncoder(BarcodeSymbology symbology) => _symbology = symbology;
-
     /// <summary>
-    /// Five elements per digit, of which exactly two are wide. Indexed by digit; 'w' is drawn at
-    /// twice the width of 'n'.
+    /// Five elements per digit, of which exactly two are wide. Indexed by digit.
     /// </summary>
-    private static readonly string[] Patterns =
+    private static readonly string[] Digits =
     [
         "nnwwn", "wnnnw", "nwnnw", "wwnnn", "nnwnw",
         "wnwnn", "nwwnn", "nnnww", "wnnwn", "nwnwn",
     ];
 
+    /// <summary>Every pair of digits already interleaved, indexed by wide ratio and then 0 to 99.</summary>
+    private static readonly ModuleSequence[][] Pairs = ModuleSequence.AllFromElements(
+        [.. Enumerable.Range(0, 100).Select(pair => Interleave(Digits[pair / 10], Digits[pair % 10]))]);
+
+    private static string Interleave(string bars, string spaces) =>
+        string.Concat(bars.Zip(spaces, (bar, space) => $"{bar}{space}"));
+
     private const int QuietZone = 10;
 
-    public BarcodePattern Encode(string value, BarcodeOptions options)
+    public static BarcodePattern Encode(string value, BarcodeSymbology symbology, BarcodeOptions options)
     {
-        var digits = Normalise(value, options);
+        var digits = Normalise(value, symbology, options);
 
-        var builder = new LinearBuilder();
+        // GS1 General Specifications 5.3.2.2 puts ITF-14 between 2.25:1 and 3:1.
+        var isItf14 = symbology == BarcodeSymbology.Itf14;
+        var ratio = options.WideRatio ?? (isItf14 ? 3 : 2);
+        var pairs = Pairs[ratio];
+
+        // Each pair has four wide elements and six narrow; start is 4 modules and stop is ratio + 2.
+        var builder = new LinearBuilder((digits.Length / 2 * ((4 * ratio) + 6)) + ratio + 6);
 
         // Start: narrow bar, narrow space, narrow bar, narrow space.
-        builder.AddRuns("1111");
+        builder.Add(ModuleSequence.FromRuns("1111"));
 
         for (var i = 0; i < digits.Length; i += 2)
-        {
-            var bars = Patterns[digits[i] - '0'];
-            var spaces = Patterns[digits[i + 1] - '0'];
-
-            for (var element = 0; element < 5; element++)
-            {
-                builder.AddRun(dark: true, length: bars[element] == 'w' ? 2 : 1);
-                builder.AddRun(dark: false, length: spaces[element] == 'w' ? 2 : 1);
-            }
-        }
+            builder.Add(pairs[((digits[i] - '0') * 10) + digits[i + 1] - '0']);
 
         // Stop: wide bar, narrow space, narrow bar.
-        builder.AddRun(dark: true, length: 2);
-        builder.AddRun(dark: false, length: 1);
-        builder.AddRun(dark: true, length: 1);
+        builder.Add(ModuleSequence.FromElements("wnn", ratio));
 
         // ITF-14 is a shipping-carton symbology and is always captioned; plain ITF is not.
-        var captionByDefault = _symbology == BarcodeSymbology.Itf14;
-        var caption = (options.IncludeCaption ?? captionByDefault) ? Caption(digits) : null;
+        var caption = (options.IncludeCaption ?? isItf14) ? Caption(digits, symbology) : null;
 
-        return builder.Build(_symbology, digits, caption, options.QuietZoneModules ?? QuietZone);
+        return builder.Build(symbology, digits, caption, options.QuietZoneModules ?? QuietZone);
     }
 
-    private string Normalise(string value, BarcodeOptions options)
+    private static string Normalise(string value, BarcodeSymbology symbology, BarcodeOptions options)
     {
-        if (string.IsNullOrWhiteSpace(value))
-            throw new BarcodeException($"{_symbology} cannot encode an empty value.");
-
         var digits = value.Replace(" ", string.Empty).Replace("-", string.Empty);
+        if (string.IsNullOrWhiteSpace(digits))
+            throw new BarcodeException($"{symbology} cannot encode an empty value.");
 
         foreach (var c in digits)
         {
             if (!char.IsAsciiDigit(c))
-                throw new BarcodeException($"{_symbology} cannot encode '{c}': digits only.");
+                throw new BarcodeException($"{symbology} cannot encode '{c}': digits only.");
         }
 
-        if (_symbology == BarcodeSymbology.Itf14)
+        if (symbology == BarcodeSymbology.Itf14)
         {
             if (digits.Length == 13)
                 return digits + EanUpcEncoder.CheckDigit(digits);
@@ -81,7 +76,7 @@ internal sealed class ItfEncoder : ISymbologyEncoder
                 throw new BarcodeException(
                     $"ITF-14 needs 14 digits, or 13 for the check digit to be calculated, but got {digits.Length}.");
 
-            var expected = EanUpcEncoder.CheckDigit(digits[..13]);
+            var expected = EanUpcEncoder.CheckDigit(digits.AsSpan()[..13]);
             if (digits[13] != expected)
                 throw new BarcodeException(
                     $"ITF-14 check digit is wrong for '{digits}': expected {expected}, got {digits[13]}.");
@@ -101,9 +96,9 @@ internal sealed class ItfEncoder : ISymbologyEncoder
     }
 
     /// <summary>ITF-14 conventionally prints grouped; plain ITF prints as-is.</summary>
-    private string Caption(string digits)
+    private static string Caption(string digits, BarcodeSymbology symbology)
     {
-        if (_symbology != BarcodeSymbology.Itf14 || digits.Length != 14)
+        if (symbology != BarcodeSymbology.Itf14 || digits.Length != 14)
             return digits;
 
         return $"{digits[0]} {digits[1..8]} {digits[8..13]} {digits[13]}";

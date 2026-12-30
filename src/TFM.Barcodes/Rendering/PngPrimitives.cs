@@ -1,60 +1,64 @@
 using System.Buffers.Binary;
-using System.IO.Compression;
 
 namespace TFM.Barcodes;
 
 /// <summary>
-/// The pieces of the PNG container format shared by the writer and the logo decoder: chunk
-/// framing, the two checksums, and zlib framing around deflate.
+/// The pieces of the PNG container format shared by the writer and the logo decoder: the
+/// signature, chunk framing and the two checksums.
 /// </summary>
 internal static class PngPrimitives
 {
-    public static readonly byte[] Signature = [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A];
+    public static ReadOnlySpan<byte> Signature => [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A];
 
-    public static void WriteChunk(Stream output, string type, Action<MemoryStream> writeData)
+    // ---- writing -------------------------------------------------------------------------------
+
+    /// <summary>
+    /// Starts a chunk whose length is not known yet, returning the position to hand to
+    /// <see cref="EndChunk"/> once its data has been written.
+    /// </summary>
+    public static int BeginChunk(MemoryStream output, ReadOnlySpan<byte> type)
     {
-        using var data = new MemoryStream();
-        writeData(data);
-        var payload = data.ToArray();
-
-        WriteInt(output, payload.Length);
-
-        var typeBytes = new byte[4];
-        for (var i = 0; i < 4; i++)
-            typeBytes[i] = (byte)type[i];
-
-        output.Write(typeBytes);
-        output.Write(payload);
-
-        // The CRC covers the type and the data, but not the length.
-        var crc = Crc32(typeBytes, payload);
-        WriteInt(output, unchecked((int)crc));
+        var start = (int)output.Position;
+        WriteUInt32(output, 0);
+        output.Write(type);
+        return start;
     }
 
-    public static void WriteInt(Stream output, int value)
+    /// <summary>Fills in the length of a chunk and appends its CRC.</summary>
+    public static void EndChunk(MemoryStream output, int start)
+    {
+        // The CRC covers the type and the data, but not the length.
+        var chunk = output.GetBuffer().AsSpan(start, (int)output.Position - start);
+        BinaryPrimitives.WriteInt32BigEndian(chunk, chunk.Length - 8);
+        WriteUInt32(output, Crc32(chunk[4..]));
+    }
+
+    public static void WriteChunk(MemoryStream output, ReadOnlySpan<byte> type, ReadOnlySpan<byte> data)
+    {
+        var start = BeginChunk(output, type);
+        output.Write(data);
+        EndChunk(output, start);
+    }
+
+    public static void WriteHeader(MemoryStream output, int width, int height, byte bitDepth, byte colourType)
+    {
+        output.Write(Signature);
+
+        // The last three bytes are deflate compression, adaptive filtering and no interlacing.
+        Span<byte> header = [0, 0, 0, 0, 0, 0, 0, 0, bitDepth, colourType, 0, 0, 0];
+        BinaryPrimitives.WriteInt32BigEndian(header, width);
+        BinaryPrimitives.WriteInt32BigEndian(header[4..], height);
+        WriteChunk(output, "IHDR"u8, header);
+    }
+
+    private static void WriteUInt32(MemoryStream output, uint value)
     {
         Span<byte> buffer = stackalloc byte[4];
-        BinaryPrimitives.WriteInt32BigEndian(buffer, value);
+        BinaryPrimitives.WriteUInt32BigEndian(buffer, value);
         output.Write(buffer);
     }
 
-    /// <summary>Wraps raw deflate output in the zlib framing PNG requires.</summary>
-    public static byte[] Deflate(byte[] raw)
-    {
-        using var buffer = new MemoryStream();
-
-        // zlib header: deflate, 32K window, default level. 0x78 0x01 satisfies the mod-31 check.
-        buffer.WriteByte(0x78);
-        buffer.WriteByte(0x01);
-
-        using (var deflate = new DeflateStream(buffer, CompressionLevel.Optimal, leaveOpen: true))
-            deflate.Write(raw);
-
-        // zlib trailer: Adler-32 of the uncompressed data, big-endian.
-        WriteInt(buffer, unchecked((int)Adler32(raw)));
-
-        return buffer.ToArray();
-    }
+    // ---- checksums -----------------------------------------------------------------------------
 
     private static readonly uint[] CrcTable = BuildCrcTable();
 
@@ -71,15 +75,12 @@ internal static class PngPrimitives
         return table;
     }
 
-    public static uint Crc32(byte[] first, byte[] second)
+    public static uint Crc32(ReadOnlySpan<byte> data)
     {
+        var table = CrcTable;
         var crc = 0xFFFFFFFFu;
-
-        foreach (var b in first)
-            crc = CrcTable[(crc ^ b) & 0xFF] ^ (crc >> 8);
-
-        foreach (var b in second)
-            crc = CrcTable[(crc ^ b) & 0xFF] ^ (crc >> 8);
+        foreach (var b in data)
+            crc = table[(byte)(crc ^ b)] ^ (crc >> 8);
 
         return crc ^ 0xFFFFFFFFu;
     }
@@ -87,12 +88,24 @@ internal static class PngPrimitives
     public static uint Adler32(ReadOnlySpan<byte> data)
     {
         const uint Modulus = 65521;
-        uint a = 1, b = 0;
 
-        foreach (var value in data)
+        // The most bytes that can be summed before b could overflow, so the division happens once
+        // for each block instead of once for each byte.
+        const int MaxBlock = 5552;
+
+        uint a = 1, b = 0;
+        while (!data.IsEmpty)
         {
-            a = (a + value) % Modulus;
-            b = (b + a) % Modulus;
+            var block = data[..Math.Min(MaxBlock, data.Length)];
+            data = data[block.Length..];
+
+            foreach (var value in block)
+            {
+                a += value;
+                b += a;
+            }
+            a %= Modulus;
+            b %= Modulus;
         }
 
         return (b << 16) | a;

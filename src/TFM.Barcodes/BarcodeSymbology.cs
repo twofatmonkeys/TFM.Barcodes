@@ -1,8 +1,7 @@
 namespace TFM.Barcodes;
 
 /// <summary>
-/// The supported symbologies. Parsers that accept these names by string should note that the
-/// members are matched case-insensitively and without punctuation - "upca", not "upc-a".
+/// The supported symbologies.
 /// </summary>
 public enum BarcodeSymbology
 {
@@ -30,7 +29,7 @@ public enum BarcodeSymbology
     /// <summary>Interleaved 2 of 5. Digits only, always an even count.</summary>
     Itf,
 
-    /// <summary>ITF-14. Interleaved 2 of 5 fixed at fourteen digits, with a bearer bar.</summary>
+    /// <summary>ITF-14. Interleaved 2 of 5 fixed at fourteen digits, drawn with bearer bars.</summary>
     Itf14,
 
     /// <summary>Codabar. Digits and <c>- $ : / . +</c>, wrapped in A-D start/stop characters.</summary>
@@ -38,6 +37,12 @@ public enum BarcodeSymbology
 
     /// <summary>QR Code, model 2 (ISO/IEC 18004).</summary>
     Qr,
+
+    /// <summary>
+    /// GS1-128. Code 128 carrying GS1 Application Identifiers, written with brackets:
+    /// <c>(01)09312345678907(10)ABC123</c>. The brackets are for reading and are not encoded.
+    /// </summary>
+    Gs1128,
 }
 
 /// <summary>QR error-correction level, in ascending order of recoverable damage.</summary>

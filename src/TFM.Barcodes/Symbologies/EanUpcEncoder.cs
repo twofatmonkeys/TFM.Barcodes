@@ -4,32 +4,28 @@ namespace TFM.Barcodes.Symbologies;
 /// EAN-13, EAN-8, UPC-A and UPC-E. One encoder because they are one symbology: UPC-A is an EAN-13
 /// whose leading digit is zero, and UPC-E is a UPC-A with runs of zeroes suppressed.
 /// </summary>
-internal sealed class EanUpcEncoder : ISymbologyEncoder
+internal static class EanUpcEncoder
 {
-    private readonly BarcodeSymbology _symbology;
-
-    public EanUpcEncoder(BarcodeSymbology symbology) => _symbology = symbology;
-
     /// <summary>Left-hand digits, odd parity. Indexed by digit.</summary>
-    private static readonly string[] LeftOdd =
+    private static readonly ModuleSequence[] LeftOdd = ModuleSequence.AllFromModules(
     [
         "0001101", "0011001", "0010011", "0111101", "0100011",
         "0110001", "0101111", "0111011", "0110111", "0001011",
-    ];
+    ]);
 
     /// <summary>Left-hand digits, even parity - the odd pattern reversed.</summary>
-    private static readonly string[] LeftEven =
+    private static readonly ModuleSequence[] LeftEven = ModuleSequence.AllFromModules(
     [
         "0100111", "0110011", "0011011", "0100001", "0011101",
         "0111001", "0000101", "0010001", "0001001", "0010111",
-    ];
+    ]);
 
     /// <summary>Right-hand digits - the odd pattern complemented.</summary>
-    private static readonly string[] Right =
+    private static readonly ModuleSequence[] Right = ModuleSequence.AllFromModules(
     [
         "1110010", "1100110", "1101100", "1000010", "1011100",
         "1001110", "1010000", "1000100", "1001000", "1110100",
-    ];
+    ]);
 
     /// <summary>
     /// Which of the six left-hand EAN-13 digits use even parity, indexed by the first digit. This
@@ -51,67 +47,71 @@ internal sealed class EanUpcEncoder : ISymbologyEncoder
         "EOOEEO", "EOOOEE", "EOEOEO", "EOEOOE", "EOOEOE",
     ];
 
-    private const string Guard = "101";
-    private const string CentreGuard = "01010";
+    private static readonly ModuleSequence Guard = ModuleSequence.FromModules("101");
+    private static readonly ModuleSequence CentreGuard = ModuleSequence.FromModules("01010");
 
-    public BarcodePattern Encode(string value, BarcodeOptions options)
+    /// <summary>UPC-E ends with a six-module stop rather than a centre guard and a right half.</summary>
+    private static readonly ModuleSequence UpcEStop = ModuleSequence.FromModules("010101");
+
+    public static BarcodePattern Encode(string value, BarcodeSymbology symbology, BarcodeOptions options)
     {
-        var digits = Normalise(value);
+        var digits = Normalise(value, symbology);
 
-        var builder = _symbology switch
+        var builder = symbology switch
         {
-            BarcodeSymbology.Ean13 => EncodeEan13(digits),
-            BarcodeSymbology.UpcA => EncodeUpcA(digits),
-            BarcodeSymbology.Ean8 => EncodeEan8(digits),
+            BarcodeSymbology.Ean13 => EncodeHalves(digits.AsSpan(1), Ean13Parity[digits[0] - '0']),
+            // A UPC-A is an EAN-13 with a leading zero, whose parity row is all odd.
+            BarcodeSymbology.UpcA => EncodeHalves(digits, Ean13Parity[0]),
+            BarcodeSymbology.Ean8 => EncodeHalves(digits, "OOOO"),
             BarcodeSymbology.UpcE => EncodeUpcE(digits),
-            _ => throw new BarcodeException($"{_symbology} is not an EAN or UPC symbology."),
+            _ => throw new BarcodeException($"{symbology} is not an EAN or UPC symbology."),
         };
 
         // Retail symbologies print their digits by convention, so the caption defaults on here.
-        var caption = (options.IncludeCaption ?? true) ? Caption(digits) : null;
+        var caption = (options.IncludeCaption ?? true) ? Caption(digits, symbology) : null;
 
         // The specification's quiet zones are asymmetric (EAN-13 wants 11 modules left, 7 right).
         // The larger is used on both sides: compliant, and simpler to lay out.
-        return builder.Build(_symbology, digits, caption, options.QuietZoneModules ?? 11);
+        return builder.Build(symbology, digits, caption, options.QuietZoneModules ?? 11);
     }
 
     /// <summary>Validates the digits, then supplies or verifies the check digit.</summary>
-    private string Normalise(string value)
+    private static string Normalise(string value, BarcodeSymbology symbology)
     {
         if (string.IsNullOrWhiteSpace(value))
-            throw new BarcodeException($"{_symbology} cannot encode an empty value.");
+            throw new BarcodeException($"{symbology} cannot encode an empty value.");
 
         var digits = value.Replace(" ", string.Empty).Replace("-", string.Empty);
 
         foreach (var c in digits)
         {
             if (!char.IsAsciiDigit(c))
-                throw new BarcodeException($"{_symbology} cannot encode '{c}': digits only.");
+                throw new BarcodeException($"{symbology} cannot encode '{c}': digits only.");
         }
 
         // UPC-E is the odd one out - its check digit belongs to the UPC-A it expands to.
-        if (_symbology == BarcodeSymbology.UpcE)
+        if (symbology == BarcodeSymbology.UpcE)
             return NormaliseUpcE(digits);
 
-        var full = _symbology switch
+        var full = symbology switch
         {
             BarcodeSymbology.Ean13 => 13,
             BarcodeSymbology.UpcA => 12,
             BarcodeSymbology.Ean8 => 8,
-            _ => throw new BarcodeException($"{_symbology} is not an EAN or UPC symbology."),
+            _ => throw new BarcodeException($"{symbology} is not an EAN or UPC symbology."),
         };
 
         if (digits.Length == full - 1)
-            return digits + CheckDigit(digits);
+            return $"{digits}{CheckDigit(digits)}";
 
         if (digits.Length != full)
             throw new BarcodeException(
-                $"{_symbology} needs {full} digits, or {full - 1} for the check digit to be calculated, but got {digits.Length}.");
+                $"{symbology} needs {full} digits, or {full - 1} for the check digit to be calculated, but got {digits.Length}.");
 
-        var expected = CheckDigit(digits[..^1]);
+        var expected = CheckDigit(digits.AsSpan(..^1));
         if (digits[^1] != expected)
             throw new BarcodeException(
-                $"{_symbology} check digit is wrong for '{digits}': expected {expected}, got {digits[^1]}.");
+                $"{symbology} check digit is wrong for '{digits}': expected {expected}, got {digits[^1]}.");
 
         return digits;
     }
@@ -128,17 +128,17 @@ internal sealed class EanUpcEncoder : ISymbologyEncoder
         if (body[0] is not ('0' or '1'))
             throw new BarcodeException($"UPC-E number system must be 0 or 1, but got {body[0]}.");
 
-        var expected = CheckDigit(ExpandUpcE(body)[..11]);
+        var expected = CheckDigit(ExpandUpcE(body));
 
         if (digits.Length == 8 && digits[7] != expected)
             throw new BarcodeException(
                 $"UPC-E check digit is wrong for '{digits}': expected {expected}, got {digits[7]}.");
 
-        return body + expected;
+        return $"{body}{expected}";
     }
 
     /// <summary>
-    /// Expands a 7-digit UPC-E body to its 12-digit UPC-A. The last data digit selects which of the
+    /// Expands a 7-digit UPC-E body to its UPC-A, without the check digit. The last data digit selects which of the
     /// suppression rules was applied.
     /// </summary>
     internal static string ExpandUpcE(string body)
@@ -175,7 +175,7 @@ internal sealed class EanUpcEncoder : ISymbologyEncoder
     }
 
     /// <summary>The modulo-10 check digit, weighting alternate digits by 3 from the right.</summary>
-    internal static char CheckDigit(string digits)
+    internal static char CheckDigit(ReadOnlySpan<char> digits)
     {
         var sum = 0;
         var weight = 3;
@@ -187,82 +187,46 @@ internal sealed class EanUpcEncoder : ISymbologyEncoder
         return (char)('0' + ((10 - (sum % 10)) % 10));
     }
 
-    private static LinearBuilder EncodeEan13(string digits)
+    /// <summary>
+    /// Guard, left half, centre guard, right half, guard. The parity string says which of the
+    /// left-hand digits use the even table, and its length is the length of each half.
+    /// </summary>
+    private static LinearBuilder EncodeHalves(ReadOnlySpan<char> digits, string parity)
     {
-        var parity = Ean13Parity[digits[0] - '0'];
-        var builder = new LinearBuilder().AddModules(Guard);
+        var builder = new LinearBuilder((digits.Length * 7) + 11);
+        builder.Add(Guard);
+        AddLeft(ref builder, digits, parity);
+        builder.Add(CentreGuard);
 
-        for (var i = 0; i < 6; i++)
-        {
-            var digit = digits[i + 1] - '0';
-            builder.AddModules(parity[i] == 'E' ? LeftEven[digit] : LeftOdd[digit]);
-        }
+        foreach (var digit in digits[parity.Length..])
+            builder.Add(Right[digit - '0']);
 
-        builder.AddModules(CentreGuard);
-
-        for (var i = 7; i < 13; i++)
-            builder.AddModules(Right[digits[i] - '0']);
-
-        return builder.AddModules(Guard);
+        builder.Add(Guard);
+        return builder;
     }
 
-    private static LinearBuilder EncodeUpcA(string digits)
-    {
-        // A UPC-A is an EAN-13 with a leading zero, whose parity row is all-odd.
-        var builder = new LinearBuilder().AddModules(Guard);
-
-        for (var i = 0; i < 6; i++)
-            builder.AddModules(LeftOdd[digits[i] - '0']);
-
-        builder.AddModules(CentreGuard);
-
-        for (var i = 6; i < 12; i++)
-            builder.AddModules(Right[digits[i] - '0']);
-
-        return builder.AddModules(Guard);
-    }
-
-    private static LinearBuilder EncodeEan8(string digits)
-    {
-        var builder = new LinearBuilder().AddModules(Guard);
-
-        for (var i = 0; i < 4; i++)
-            builder.AddModules(LeftOdd[digits[i] - '0']);
-
-        builder.AddModules(CentreGuard);
-
-        for (var i = 4; i < 8; i++)
-            builder.AddModules(Right[digits[i] - '0']);
-
-        return builder.AddModules(Guard);
-    }
-
+    /// <summary>Six data digits only, with the parity pattern carrying the check digit.</summary>
     private static LinearBuilder EncodeUpcE(string digits)
     {
-        // Six data digits only, with the parity pattern carrying the check digit.
         var parity = UpcEParity[digits[7] - '0'];
         if (digits[0] == '1')
-        {
-            var flipped = new char[6];
-            for (var i = 0; i < 6; i++)
-                flipped[i] = parity[i] == 'E' ? 'O' : 'E';
-            parity = new string(flipped);
-        }
+            parity = parity.Replace('E', '-').Replace('O', 'E').Replace('-', 'O');
 
-        var builder = new LinearBuilder().AddModules(Guard);
+        var builder = new LinearBuilder(51);
+        builder.Add(Guard);
+        AddLeft(ref builder, digits.AsSpan(1), parity);
+        builder.Add(UpcEStop);
+        return builder;
+    }
 
-        for (var i = 0; i < 6; i++)
-        {
-            var digit = digits[i + 1] - '0';
-            builder.AddModules(parity[i] == 'E' ? LeftEven[digit] : LeftOdd[digit]);
-        }
-
-        // UPC-E ends with a six-module stop rather than a centre guard and a right half.
-        return builder.AddModules("010101");
+    private static void AddLeft(ref LinearBuilder builder, ReadOnlySpan<char> digits, string parity)
+    {
+        for (var i = 0; i < parity.Length; i++)
+            builder.Add((parity[i] == 'E' ? LeftEven : LeftOdd)[digits[i] - '0']);
     }
 
     /// <summary>Groups the digits the way the symbology conventionally prints them.</summary>
-    private string Caption(string digits) => _symbology switch
+    private static string Caption(string digits, BarcodeSymbology symbology) => symbology switch
     {
         BarcodeSymbology.Ean13 => $"{digits[0]} {digits[1..7]} {digits[7..]}",
         BarcodeSymbology.UpcA => $"{digits[0]} {digits[1..6]} {digits[6..11]} {digits[11]}",

@@ -156,6 +156,41 @@ public class ZxingCrossCheckTests
         Assert.Equal(pattern.Value, result.Text);
     }
 
+    [Fact]
+    public void Itf14_with_bearer_bars_decodes_with_ZXing_and_without_them_too()
+    {
+        // DecodePattern renders with the defaults, bearer bars included.
+        var pattern = Barcode.Encode("15400141288718", BarcodeSymbology.Itf14);
+        Assert.Equal(pattern.Value, ZxingDecode.DecodePattern(pattern, BarcodeFormat.ITF).Text);
+
+        var narrow = Barcode.Encode("15400141288718", BarcodeSymbology.Itf14, new BarcodeOptions { WideRatio = 2 });
+        Assert.Equal(narrow.Value, ZxingDecode.DecodePattern(narrow, BarcodeFormat.ITF).Text);
+    }
+
+    [Theory]
+    [InlineData(BarcodeSymbology.Itf, BarcodeFormat.ITF, "0123456789")]
+    [InlineData(BarcodeSymbology.Code39, BarcodeFormat.CODE_39, "WIKIPEDIA-39")]
+    [InlineData(BarcodeSymbology.Codabar, BarcodeFormat.CODABAR, "A$12.34B")]
+    public void Three_to_one_symbols_decode_with_ZXing_and_round_trip(BarcodeSymbology symbology, BarcodeFormat format, string value)
+    {
+        var pattern = Barcode.Encode(value, symbology, new BarcodeOptions { WideRatio = 3 });
+
+        Assert.Equal(value, ZxingDecode.DecodePattern(pattern, format,
+            options => options.ReturnCodabarStartEnd = true).Text);
+        Assert.Equal(value, LinearDecoder.Decode(pattern).Trim('*'));
+    }
+
+    [Theory]
+    [MemberData(nameof(Gs1128Tests.Values), MemberType = typeof(Gs1128Tests))]
+    public void Gs1128_decodes_with_ZXing(string value, string transmitted)
+    {
+        var pattern = Barcode.Encode(value, BarcodeSymbology.Gs1128);
+        var result = ZxingDecode.DecodePattern(pattern, BarcodeFormat.CODE_128, options => options.AssumeGS1 = true);
+
+        // "]C1" is the identifier a scanner sends to say the symbol is GS1-128.
+        Assert.Equal("]C1" + transmitted, result.Text);
+    }
+
     [Theory]
     [MemberData(nameof(QrTests.Values), MemberType = typeof(QrTests))]
     public void Qr_decodes_with_ZXing(string value)
@@ -194,6 +229,80 @@ public class ZxingCrossCheckTests
         var result = ZxingDecode.DecodePattern(pattern, BarcodeFormat.QR_CODE);
 
         Assert.Equal("TFM PAPERWORK", result.Text);
+    }
+
+    [Fact]
+    public void A_version_8_level_H_symbol_decodes_with_ZXing()
+    {
+        // The block table once held 5 here instead of 6. The repo's own decoder held the same wrong
+        // number, so only a third-party reader could tell that nothing would scan.
+        var value = new string('x', 84);
+        var pattern = Barcode.Encode(value, BarcodeSymbology.Qr,
+            new BarcodeOptions { QrErrorCorrection = QrErrorCorrection.H });
+
+        Assert.Equal(49, pattern.ModuleCount);
+        Assert.Equal(value, ZxingDecode.DecodePattern(pattern, BarcodeFormat.QR_CODE).Text);
+    }
+
+    [Theory]
+    [InlineData(QrErrorCorrection.L)]
+    [InlineData(QrErrorCorrection.M)]
+    [InlineData(QrErrorCorrection.Q)]
+    [InlineData(QrErrorCorrection.H)]
+    public void Every_Qr_version_filled_to_capacity_matches_and_decodes_with_ZXing(QrErrorCorrection level)
+    {
+        // All forty versions at this level: block layout, alignment, version information, placement
+        // and mask choice are each different for every one.
+        var zxingLevel = level switch
+        {
+            QrErrorCorrection.L => ZXing.QrCode.Internal.ErrorCorrectionLevel.L,
+            QrErrorCorrection.M => ZXing.QrCode.Internal.ErrorCorrectionLevel.M,
+            QrErrorCorrection.Q => ZXing.QrCode.Internal.ErrorCorrectionLevel.Q,
+            _ => ZXing.QrCode.Internal.ErrorCorrectionLevel.H,
+        };
+
+        for (var version = 1; version <= 40; version++)
+        {
+            var options = new BarcodeOptions { QrVersion = version, QrErrorCorrection = level };
+
+            // The longest value that fits, found by bisection. 2,953 bytes is QR's limit.
+            int fits = 1, tooLong = 2954;
+            while (tooLong - fits > 1)
+            {
+                var middle = (fits + tooLong) / 2;
+                if (Barcode.TryEncode(Text(middle), BarcodeSymbology.Qr, out _, out _, options))
+                    fits = middle;
+                else
+                    tooLong = middle;
+            }
+
+            var value = Text(fits);
+            var pattern = Barcode.Encode(value, BarcodeSymbology.Qr, options);
+            var expected = ZXing.QrCode.Internal.Encoder.encode(value, zxingLevel);
+
+            Assert.True(version == expected.Version.VersionNumber, $"Version {version}, {fits} characters: ZXing chose version {expected.Version.VersionNumber}.");
+            var bits = new ZXing.Common.BitMatrix(pattern.ModuleCount);
+            for (var y = 0; y < pattern.RowCount; y++)
+            {
+                for (var x = 0; x < pattern.ModuleCount; x++)
+                {
+                    bits[x, y] = pattern[x, y];
+                    Assert.True((expected.Matrix[x, y] == 1) == pattern[x, y], $"Version {version} differs at {x},{y}.");
+                }
+            }
+
+            Assert.Equal(value, QrDecoder.Decode(pattern).Text);
+
+            // The matrix goes straight to the decoder: finding a large symbol in a picture is a test of
+            // ZXing rather than of this.
+            Assert.Equal(value, new ZXing.QrCode.Internal.Decoder().decode(bits, null)?.Text);
+        }
+
+        static string Text(int length) => string.Create(length, 0, static (span, _) =>
+        {
+            for (var i = 0; i < span.Length; i++)
+                span[i] = (char)('a' + (((i * 7) + (i / 5)) % 26));
+        });
     }
 
     // ---- Styled QR -----------------------------------------------------------------------------
@@ -302,5 +411,22 @@ public class ZxingCrossCheckTests
         });
 
         Assert.Equal("EVERYTHING AT ONCE", result.Text);
+    }
+
+    [Fact]
+    public void The_mask_choice_agrees_with_ZXing()
+    {
+        // Both score masks by ISO/IEC 18004's four rules and take the lowest, so they must agree.
+        // A difference means one of the rules is scored wrongly.
+        for (var length = 1; length <= 400; length += 3)
+        {
+            var value = string.Concat(Enumerable.Range(0, length).Select(i => (char)('a' + ((i * i) + length) % 26)));
+            var expected = ZXing.QrCode.Internal.Encoder.encode(value, ZXing.QrCode.Internal.ErrorCorrectionLevel.M);
+            var actual = QrDecoder.Decode(Barcode.Encode(value, BarcodeSymbology.Qr));
+
+            Assert.Equal(expected.Version.VersionNumber, actual.Version);
+            Assert.True(expected.MaskPattern == actual.Mask,
+                $"{length} characters: ZXing chose mask {expected.MaskPattern}, we chose {actual.Mask}.");
+        }
     }
 }

@@ -33,8 +33,6 @@ internal sealed class QrStyledLayout
         Base = new BarcodeLayout(pattern, options);
         Style = options.QrStyle ?? throw new ArgumentException("A styled layout needs QrStyle set.", nameof(options));
         Size = pattern.ModuleCount;
-        Module = options.ModuleSize;
-        Offset = (options.IncludeQuietZone ? pattern.QuietZoneModules : 0) * Module;
 
         _kinds = Classify(pattern);
     }
@@ -47,10 +45,10 @@ internal sealed class QrStyledLayout
     public int Size { get; }
 
     /// <summary>Device units per module.</summary>
-    public int Module { get; }
+    public int Module => Base.Module;
 
     /// <summary>Quiet zone thickness in device units.</summary>
-    public int Offset { get; }
+    public int Offset => Base.QuietZone;
 
     /// <summary>Corner radius in device units.</summary>
     public double Radius => Style.CornerRadius * Module;
@@ -215,10 +213,11 @@ internal sealed class QrStyledLayout
 
         for (var row = 0; row < Size; row++)
         {
-            for (var column = 0; column < Size; column++)
+            var position = 0;
+            while (ModuleBits.NextRun(pattern.Row(row), position, out var first, out var length))
             {
-                if (pattern[column, row])
-                    kinds[(row * Size) + column] = QrModuleKind.DataDark;
+                kinds.AsSpan((row * Size) + first, length).Fill(QrModuleKind.DataDark);
+                position = first + length;
             }
         }
 
@@ -246,7 +245,7 @@ internal sealed class QrStyledLayout
         }
 
         // Eyes last, overriding everything, so a knockout can never eat a finder pattern. The
-        // ring test matches the encoder's DrawFinder: Chebyshev distance 3 from the centre is the
+        // ring test matches the encoder's finder: distance 3 from the centre is the
         // frame, 0 and 1 the ball, 2 the light separator ring.
         foreach (var (originColumn, originRow) in EyeOrigins())
         {

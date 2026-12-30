@@ -15,11 +15,11 @@ public class QrStyleGeometryTests
     /// </summary>
     private static BarcodePattern Handmade(params (int Column, int Row)[] dark)
     {
-        var modules = new bool[HandmadeSize * HandmadeSize];
+        var rows = new ulong[HandmadeSize];   // under 64 columns, so one word a row
         foreach (var (column, row) in dark)
-            modules[(row * HandmadeSize) + column] = true;
+            rows[row] |= 1UL << column;
 
-        return new BarcodePattern(BarcodeSymbology.Qr, "handmade", modules, HandmadeSize, HandmadeSize, null, 4);
+        return new BarcodePattern(BarcodeSymbology.Qr, "handmade", rows, HandmadeSize, HandmadeSize, null, 4);
     }
 
     private static QrStyledLayout Layout(BarcodePattern pattern, QrStyleOptions? style = null, int moduleSize = 4) =>

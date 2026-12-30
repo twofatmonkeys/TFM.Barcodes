@@ -17,6 +17,7 @@
     <File Path="tests/Directory.Build.props" />
   </Folder>
   <Folder Name="/docs/">
+    <File Path="docs/benchmarks.md" />
     <File Path="docs/conventions.md" />
     <File Path="docs/publishing.md" />
     <File Path="docs/versioning.md" />

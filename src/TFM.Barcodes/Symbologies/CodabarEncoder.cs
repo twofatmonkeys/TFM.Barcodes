@@ -8,7 +8,7 @@ namespace TFM.Barcodes.Symbologies;
 /// The value is wrapped in start and stop characters drawn from A, B, C and D. Callers may supply
 /// their own (the first and last character of the value) or let this default to A and B.
 /// </remarks>
-internal sealed class CodabarEncoder : ISymbologyEncoder
+internal static class CodabarEncoder
 {
     /// <summary>Encodable characters by symbol value, followed by the four start/stop characters.</summary>
     private const string Alphabet = "0123456789-$:/.+ABCD";
@@ -17,17 +17,17 @@ internal sealed class CodabarEncoder : ISymbologyEncoder
     /// Seven elements per character, narrow or wide, alternating bar/space starting with a bar.
     /// In the same order as <see cref="Alphabet"/>.
     /// </summary>
-    private static readonly string[] Patterns =
+    private static readonly ModuleSequence[][] Patterns = ModuleSequence.AllFromElements(
     [
         "nnnnnww", "nnnnwwn", "nnnwnnw", "wwnnnnn", "nnwnnwn",
         "wnnnnwn", "nwnnnnw", "nwnnwnn", "nwwnnnn", "wnnwnnn",
         "nnnwwnn", "nnwwnnn", "wnnnwnw", "wnwnnnw", "wnwnwnn",
         "nnwnwnw", "nnwwnwn", "nwnwnnw", "nnnwnww", "nnnwwwn",
-    ];
+    ]);
 
     private const int QuietZone = 10;
 
-    public BarcodePattern Encode(string value, BarcodeOptions options)
+    public static BarcodePattern Encode(string value, BarcodeOptions options)
     {
         if (string.IsNullOrEmpty(value))
             throw new BarcodeException("Codabar cannot encode an empty value.");
@@ -40,9 +40,10 @@ internal sealed class CodabarEncoder : ISymbologyEncoder
             && IsGuard(upper[^1]);
 
         var payload = hasGuards ? upper : $"A{upper}B";
-        var body = payload[1..^1];
+        if (payload.Length == 2)
+            throw new BarcodeException("Codabar cannot encode an empty value: there is nothing between the start and stop characters.");
 
-        foreach (var c in body)
+        foreach (var c in payload.AsSpan(1..^1))
         {
             var index = Alphabet.IndexOf(c);
             if (index < 0 || index > 15)
@@ -50,14 +51,15 @@ internal sealed class CodabarEncoder : ISymbologyEncoder
                     $"Codabar cannot encode '{c}': the set is 0-9 and the symbols - $ : / . + , with A-D reserved for start and stop.");
         }
 
-        var builder = new LinearBuilder();
+        var patterns = Patterns[options.WideRatio ?? 2];
+        var builder = new LinearBuilder(payload.Length * 14);
 
         for (var i = 0; i < payload.Length; i++)
         {
             if (i > 0)
-                builder.AddRun(dark: false, length: 1);   // the inter-character gap
+                builder.AddGap();
 
-            AppendCharacter(builder, Patterns[Alphabet.IndexOf(payload[i])]);
+            builder.Add(patterns[Alphabet.IndexOf(payload[i])]);
         }
 
         var caption = options.IncludeCaption == true ? payload : null;
@@ -66,14 +68,4 @@ internal sealed class CodabarEncoder : ISymbologyEncoder
     }
 
     private static bool IsGuard(char c) => c is 'A' or 'B' or 'C' or 'D';
-
-    private static void AppendCharacter(LinearBuilder builder, string pattern)
-    {
-        var dark = true;
-        foreach (var element in pattern)
-        {
-            builder.AddRun(dark, element == 'w' ? 2 : 1);
-            dark = !dark;
-        }
-    }
 }

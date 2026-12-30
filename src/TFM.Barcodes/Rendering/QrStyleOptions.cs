@@ -105,6 +105,11 @@ public sealed class QrStyleOptions
 
     internal void Validate()
     {
+        // An undefined shape would otherwise draw nothing in one writer and a square in the other.
+        ThrowIfUndefined(ModuleShape, nameof(ModuleShape));
+        ThrowIfUndefined(EyeFrameShape, nameof(EyeFrameShape));
+        ThrowIfUndefined(EyeBallShape, nameof(EyeBallShape));
+
         if (CornerRadius is < 0 or > 0.5 || double.IsNaN(CornerRadius))
             throw new ArgumentOutOfRangeException(nameof(CornerRadius), CornerRadius,
                 "Corner radius must be between 0 and 0.5 modules.");
@@ -121,6 +126,12 @@ public sealed class QrStyleOptions
 
         Gradient?.Validate();
         Logo?.Validate();
+    }
+
+    internal static void ThrowIfUndefined<T>(T value, string paramName) where T : struct, Enum
+    {
+        if (!Enum.IsDefined(value))
+            throw new ArgumentOutOfRangeException(paramName, value, $"{value} is not a {typeof(T).Name}.");
     }
 }
 
@@ -146,6 +157,7 @@ public sealed class QrGradient
     {
         HexColor.Parse(StartColor, nameof(StartColor));
         HexColor.Parse(EndColor, nameof(EndColor));
+        QrStyleOptions.ThrowIfUndefined(Kind, nameof(Kind));
 
         if (!double.IsFinite(AngleDegrees))
             throw new ArgumentOutOfRangeException(nameof(AngleDegrees), AngleDegrees,
@@ -162,9 +174,10 @@ public sealed class QrGradient
 /// </remarks>
 public sealed class QrLogo
 {
-    private static readonly byte[] PngSignature = [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A];
-
-    /// <summary>The logo as PNG bytes.</summary>
+    /// <summary>
+    /// The logo as PNG bytes: up to 8 bits a sample, not interlaced. The PNG writer also limits it to
+    /// 16,777,216 pixels, because it has to decode it.
+    /// </summary>
     public required byte[] Png { get; init; }
 
     /// <summary>
@@ -181,7 +194,7 @@ public sealed class QrLogo
 
     internal void Validate()
     {
-        if (Png is null || Png.Length < PngSignature.Length || !Png.AsSpan(0, PngSignature.Length).SequenceEqual(PngSignature))
+        if (Png is null || !Png.AsSpan().StartsWith(PngPrimitives.Signature))
             throw new ArgumentException("The logo must be a PNG - the bytes do not start with the PNG signature.", nameof(Png));
 
         if (SizeFraction is <= 0 or > 0.3 || double.IsNaN(SizeFraction))

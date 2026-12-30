@@ -7,7 +7,9 @@
   -->
 
   <PropertyGroup Label="Frameworks">
-    <TargetFrameworks>net8.0;net10.0</TargetFrameworks>
+    <!-- Wider than the TFM default (net8.0;net10.0), the same as TFM.Imaging, so each supported
+         runtime gets a build compiled for it. global.json pins SDK 11, the first that builds net11.0. -->
+    <TargetFrameworks>net8.0;net9.0;net10.0;net11.0</TargetFrameworks>
     <LangVersion>latest</LangVersion>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
@@ -88,7 +90,7 @@
       It lives here rather than in the workflow so that the workflow files stay byte identical in
       every package repo. Anything absent or not exactly "true" means no nuget.org push.
     -->
-    <PublishToNuGetOrg>false</PublishToNuGetOrg>
+    <PublishToNuGetOrg>true</PublishToNuGetOrg>
   </PropertyGroup>
 
 </Project>

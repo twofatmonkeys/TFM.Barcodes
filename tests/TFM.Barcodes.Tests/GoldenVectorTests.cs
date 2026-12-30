@@ -246,7 +246,7 @@ public class GoldenVectorTests
             "11001010100110" +  // pair (1,8): bars W N N N W over spaces W N N W N
             "1101";             // stop
 
-        var pattern = Barcode.Encode("15400141288718", BarcodeSymbology.Itf14);
+        var pattern = Barcode.Encode("15400141288718", BarcodeSymbology.Itf14, new BarcodeOptions { WideRatio = 2 });
 
         Assert.Equal(expected, pattern.ToModuleString());
     }
@@ -269,6 +269,81 @@ public class GoldenVectorTests
         var pattern = Barcode.Encode("A1B", BarcodeSymbology.Codabar);
 
         Assert.Equal(expected, pattern.ToModuleString());
+    }
+
+    // ---- wide elements at 3:1 ------------------------------------------------------------------
+    // The same element sequences as the symbols above, with each wide element three modules.
+
+    [Fact]
+    public void Itf14_defaults_to_three_to_one()
+    {
+        const string expected =
+            "1010" +                // start
+            "111000101000101110" +  // pair (1,5)
+            "101011100010001110" +  // pair (4,0)
+            "100010111011101000" +  // pair (0,1)
+            "100010111010111000" +  // pair (4,1)
+            "100011101010001110" +  // pair (2,8)
+            "111010101110001000" +  // pair (8,7)
+            "111000101010001110" +  // pair (1,8)
+            "11101";                // stop
+
+        var pattern = Barcode.Encode("15400141288718", BarcodeSymbology.Itf14);
+
+        Assert.Equal(expected, pattern.ToModuleString());
+
+        // GS1 General Specifications 5.3.2.3 gives the width as P(4N + 6) + N + 6 modules for P pairs
+        // at a ratio of N, plus the two ten-module quiet zones.
+        Assert.Equal((7 * ((4 * 3) + 6)) + 3 + 6 + 20, pattern.ModuleCount + (2 * pattern.QuietZoneModules));
+    }
+
+    [Fact]
+    public void Itf_at_three_to_one_matches_a_hand_assembled_symbol()
+    {
+        const string expected =
+            "1010" +                // start
+            "111010001010111000" +  // pair (1,2)
+            "111011101000101000" +  // pair (3,4)
+            "11101";                // stop
+
+        Assert.Equal(expected, Barcode.Encode("1234", BarcodeSymbology.Itf,
+            new BarcodeOptions { WideRatio = 3 }).ToModuleString());
+    }
+
+    [Fact]
+    public void Code39_at_three_to_one_matches_a_hand_assembled_symbol()
+    {
+        const string expected =
+            "100010111011101" + "0" +   // *
+            "111010100010111" + "0" +   // A
+            "100010111011101";          // *
+
+        Assert.Equal(expected, Barcode.Encode("A", BarcodeSymbology.Code39,
+            new BarcodeOptions { WideRatio = 3 }).ToModuleString());
+    }
+
+    [Fact]
+    public void Codabar_at_three_to_one_matches_a_hand_assembled_symbol()
+    {
+        const string expected =
+            "1011100010001" + "0" +   // A
+            "10101110001" + "0" +     // 1
+            "1000100010111";          // B
+
+        Assert.Equal(expected, Barcode.Encode("A1B", BarcodeSymbology.Codabar,
+            new BarcodeOptions { WideRatio = 3 }).ToModuleString());
+    }
+
+    // ---- GS1-128 -------------------------------------------------------------------------------
+
+    [Fact]
+    public void Gs1128_symbol_values_match_a_hand_assembled_sequence()
+    {
+        // Start C 105 and FNC1 102, then the digits in pairs. The checksum by hand:
+        // 105 + 102*1 + 1*2 + 9*3 + 31*4 + 23*5 + 45*6 + 67*7 + 89*8 + 7*9 = 1989, mod 103 = 32.
+        var pattern = Barcode.Encode("(01)09312345678907", BarcodeSymbology.Gs1128);
+
+        Assert.Equal([105, 102, 1, 9, 31, 23, 45, 67, 89, 7, 32, 106], LinearDecoder.Code128SymbolValues(pattern));
     }
 
     [Fact]

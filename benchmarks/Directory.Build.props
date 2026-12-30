@@ -1,0 +1,16 @@
+<Project>
+
+  <!-- Chain up to the repo root props for the shared language and repository settings. -->
+  <Import Project="$([MSBuild]::GetPathOfFileAbove('Directory.Build.props', '$(MSBuildThisFileDirectory)..'))" />
+
+  <PropertyGroup>
+    <!-- Overrides the inherited plural property. Setting the singular TargetFramework beside it
+         would leave both in force. One framework is enough to measure. -->
+    <TargetFrameworks>net10.0</TargetFrameworks>
+    <IsPackable>false</IsPackable>
+    <GenerateDocumentationFile>false</GenerateDocumentationFile>
+    <OutputType>Exe</OutputType>
+    <Optimize>true</Optimize>
+  </PropertyGroup>
+
+</Project>

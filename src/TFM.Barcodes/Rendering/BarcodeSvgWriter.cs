@@ -5,61 +5,129 @@ namespace TFM.Barcodes;
 
 /// <summary>
 /// Renders a pattern as SVG. Vector output, so it stays sharp at any size - which is what a printed
-/// barcode wants.
+/// barcode wants. A styled QR symbol's logo is embedded as the PNG it was given.
 /// </summary>
 public static class BarcodeSvgWriter
 {
     /// <summary>Renders the pattern as a standalone SVG document.</summary>
     /// <exception cref="ArgumentNullException"><paramref name="pattern"/> is null.</exception>
+    /// <exception cref="ArgumentException">An option is out of range or not a valid colour.</exception>
     public static string Write(BarcodePattern pattern, BarcodeRenderOptions? options = null)
     {
         ArgumentNullException.ThrowIfNull(pattern);
 
+        return Render(pattern, options).ToString();
+    }
+
+    /// <summary>
+    /// Renders the pattern as an SVG document and writes it to a text writer, which is left open.
+    /// Nothing is written if rendering fails. There is no XML declaration, so either encode the text
+    /// as UTF-8 or say otherwise in one of your own.
+    /// </summary>
+    /// <remarks>
+    /// The write is synchronous, which an ASP.NET Core response body refuses by default. Send the
+    /// string from the other overload there.
+    /// </remarks>
+    /// <exception cref="ArgumentNullException"><paramref name="pattern"/> or <paramref name="output"/> is null.</exception>
+    /// <exception cref="ArgumentException">An option is out of range or not a valid colour.</exception>
+    public static void Write(BarcodePattern pattern, TextWriter output, BarcodeRenderOptions? options = null)
+    {
+        ArgumentNullException.ThrowIfNull(pattern);
+        ArgumentNullException.ThrowIfNull(output);
+
+        output.Write(Render(pattern, options));
+    }
+
+    private static StringBuilder Render(BarcodePattern pattern, BarcodeRenderOptions? options)
+    {
         var o = options ?? BarcodeRenderOptions.Default;
         o.Validate();
 
         if (o.QrStyle is { IsDefaultLook: false } && pattern.Symbology == BarcodeSymbology.Qr)
-            return WriteStyled(pattern, o);
+            return RenderStyled(pattern, o);
 
         var layout = new BarcodeLayout(pattern, o);
-        var svg = new StringBuilder();
+        var svg = new StringBuilder(1024);
 
         AppendHeader(svg, layout);
         AppendBackground(svg, layout, o);
 
-        svg.Append("<g fill=\"").Append(Escape(o.Foreground)).Append("\">");
-
-        // One rect per horizontal run of dark modules rather than per module - a Code 128 symbol
-        // drops from ~700 rects to ~60, and the output is identical.
-        foreach (var run in layout.DarkRuns())
-        {
-            svg.Append("<rect x=\"").Append(Number(run.X))
-               .Append("\" y=\"").Append(Number(run.Y))
-               .Append("\" width=\"").Append(Number(run.Width))
-               .Append("\" height=\"").Append(Number(run.Height))
-               .Append("\"/>");
-        }
-
-        svg.Append("</g>");
+        // Without crispEdges, a renderer blurs any bar that does not land on whole pixels. It goes on
+        // this element alone, so the caption still gets smooth text.
+        svg.Append("<path shape-rendering=\"crispEdges\" fill=\"").Append(HexColor.Normalise(o.Foreground))
+           .Append("\" d=\"");
+        AppendModules(svg, pattern, layout);
+        svg.Append("\"/>");
 
         AppendCaption(svg, layout, o, pattern);
 
-        svg.Append("</svg>");
-        return svg.ToString();
+        return svg.Append("</svg>");
+    }
+
+    /// <summary>
+    /// One closed rectangle for each horizontal run of dark modules. Each starts relative to the one
+    /// before, which keeps the numbers short.
+    /// </summary>
+    private static void AppendModules(StringBuilder svg, BarcodePattern pattern, BarcodeLayout layout)
+    {
+        var path = new RectanglePath(svg);
+
+        if (layout.BearerBarHeight > 0)
+        {
+            path.Add(0, layout.QuietZone, layout.Width, layout.BearerBarHeight);
+            path.Add(0, layout.BarsTop + layout.RowHeight, layout.Width, layout.BearerBarHeight);
+        }
+
+        for (var row = 0; row < pattern.RowCount; row++)
+        {
+            var modules = pattern.Row(row);
+            var position = 0;
+            while (ModuleBits.NextRun(modules, position, out var first, out var length))
+            {
+                path.Add(layout.QuietZone + (first * layout.Module), layout.BarsTop + (row * layout.RowHeight),
+                    length * layout.Module, layout.RowHeight);
+                position = first + length;
+            }
+        }
+    }
+
+    private struct RectanglePath(StringBuilder svg)
+    {
+        private int _x;
+        private int _y;
+
+        public void Add(int x, int y, int width, int height)
+        {
+            // Closing a rectangle returns to its start, so the next move is from there. The first is
+            // from the origin.
+            svg.Append('m');
+            svg.AppendNumber(x - _x);
+            svg.Append(',');
+            svg.AppendNumber(y - _y);
+            svg.Append('h');
+            svg.AppendNumber(width);
+            svg.Append('v');
+            svg.AppendNumber(height);
+            svg.Append("h-");
+            svg.AppendNumber(width);
+            svg.Append('z');
+            _x = x;
+            _y = y;
+        }
     }
 
     // ---- Styled QR rendering ---------------------------------------------------------------
 
-    private static string WriteStyled(BarcodePattern pattern, BarcodeRenderOptions o)
+    private static StringBuilder RenderStyled(BarcodePattern pattern, BarcodeRenderOptions o)
     {
         var styled = new QrStyledLayout(pattern, o);
         var layout = styled.Base;
         var style = styled.Style;
-        var svg = new StringBuilder();
+        var svg = new StringBuilder(4096);
 
         AppendHeader(svg, layout);
 
-        var paint = Escape(o.Foreground);
+        var paint = HexColor.Normalise(o.Foreground);
         if (style.Gradient is { } gradient)
         {
             var id = GradientId(gradient, layout.Width, layout.SymbolHeight);
@@ -77,10 +145,10 @@ public static class BarcodeSvgWriter
 
         if (styled.LogoRect is { } logo)
         {
-            svg.Append("<image x=\"").Append(Number(logo.X))
-               .Append("\" y=\"").Append(Number(logo.Y))
-               .Append("\" width=\"").Append(Number(logo.Side))
-               .Append("\" height=\"").Append(Number(logo.Side))
+            svg.Append("<image x=\"").AppendNumber(logo.X)
+               .Append("\" y=\"").AppendNumber(logo.Y)
+               .Append("\" width=\"").AppendNumber(logo.Side)
+               .Append("\" height=\"").AppendNumber(logo.Side)
                .Append("\" preserveAspectRatio=\"xMidYMid meet\" href=\"data:image/png;base64,")
                .Append(Convert.ToBase64String(style.Logo!.Png))
                .Append("\"/>");
@@ -88,8 +156,7 @@ public static class BarcodeSvgWriter
 
         AppendCaption(svg, layout, o, pattern);
 
-        svg.Append("</svg>");
-        return svg.ToString();
+        return svg.Append("</svg>");
     }
 
     private static void AppendDataModules(StringBuilder svg, QrStyledLayout styled)
@@ -169,8 +236,8 @@ public static class BarcodeSvgWriter
         var m = styled.Module;
         var style = styled.Style;
 
-        var framePaint = style.EyeFrameColor is null ? paint : Escape(style.EyeFrameColor);
-        var ballPaint = style.EyeBallColor is null ? paint : Escape(style.EyeBallColor);
+        var framePaint = style.EyeFrameColor is null ? paint : HexColor.Normalise(style.EyeFrameColor);
+        var ballPaint = style.EyeBallColor is null ? paint : HexColor.Normalise(style.EyeBallColor);
 
         // The frame is an outer shape with an inner hole; evenodd cuts the hole regardless of
         // subpath winding.
@@ -220,20 +287,20 @@ public static class BarcodeSvgWriter
     private static void AppendRoundedRect(StringBuilder svg, double x, double y, double w, double h,
         double nw, double ne, double se, double sw)
     {
-        svg.Append('M').Append(Number(x + nw)).Append(',').Append(Number(y))
-           .Append('H').Append(Number(x + w - ne));
+        svg.Append('M').AppendNumber(x + nw).Append(',').AppendNumber(y)
+           .Append('H').AppendNumber(x + w - ne);
         if (ne > 0)
             AppendArc(svg, ne, sweep: 1, ne, ne);
 
-        svg.Append('V').Append(Number(y + h - se));
+        svg.Append('V').AppendNumber(y + h - se);
         if (se > 0)
             AppendArc(svg, se, sweep: 1, -se, se);
 
-        svg.Append('H').Append(Number(x + sw));
+        svg.Append('H').AppendNumber(x + sw);
         if (sw > 0)
             AppendArc(svg, sw, sweep: 1, -sw, -sw);
 
-        svg.Append('V').Append(Number(y + nw));
+        svg.Append('V').AppendNumber(y + nw);
         if (nw > 0)
             AppendArc(svg, nw, sweep: 1, nw, -nw);
 
@@ -242,11 +309,11 @@ public static class BarcodeSvgWriter
 
     private static void AppendCircle(StringBuilder svg, double cx, double cy, double r)
     {
-        svg.Append('M').Append(Number(cx + r)).Append(',').Append(Number(cy))
-           .Append('A').Append(Number(r)).Append(',').Append(Number(r)).Append(" 0 1 1 ")
-           .Append(Number(cx - r)).Append(',').Append(Number(cy))
-           .Append('A').Append(Number(r)).Append(',').Append(Number(r)).Append(" 0 1 1 ")
-           .Append(Number(cx + r)).Append(',').Append(Number(cy))
+        svg.Append('M').AppendNumber(cx + r).Append(',').AppendNumber(cy)
+           .Append('A').AppendNumber(r).Append(',').AppendNumber(r).Append(" 0 1 1 ")
+           .AppendNumber(cx - r).Append(',').AppendNumber(cy)
+           .Append('A').AppendNumber(r).Append(',').AppendNumber(r).Append(" 0 1 1 ")
+           .AppendNumber(cx + r).Append(',').AppendNumber(cy)
            .Append('Z');
     }
 
@@ -257,18 +324,18 @@ public static class BarcodeSvgWriter
     private static void AppendFillet(StringBuilder svg, double cornerX, double cornerY,
         double armX, double armY, double endX, double endY, double radius)
     {
-        svg.Append('M').Append(Number(cornerX)).Append(',').Append(Number(cornerY))
-           .Append('L').Append(Number(armX)).Append(',').Append(Number(armY))
-           .Append('A').Append(Number(radius)).Append(',').Append(Number(radius)).Append(" 0 0 0 ")
-           .Append(Number(endX)).Append(',').Append(Number(endY))
+        svg.Append('M').AppendNumber(cornerX).Append(',').AppendNumber(cornerY)
+           .Append('L').AppendNumber(armX).Append(',').AppendNumber(armY)
+           .Append('A').AppendNumber(radius).Append(',').AppendNumber(radius).Append(" 0 0 0 ")
+           .AppendNumber(endX).Append(',').AppendNumber(endY)
            .Append('Z');
     }
 
     private static void AppendArc(StringBuilder svg, double radius, int sweep, double dx, double dy)
     {
-        svg.Append('a').Append(Number(radius)).Append(',').Append(Number(radius))
+        svg.Append('a').AppendNumber(radius).Append(',').AppendNumber(radius)
            .Append(" 0 0 ").Append(sweep).Append(' ')
-           .Append(Number(dx)).Append(',').Append(Number(dy));
+           .AppendNumber(dx).Append(',').AppendNumber(dy);
     }
 
     private static void AppendGradientDefs(StringBuilder svg, QrStyledLayout styled, QrGradient gradient, string id)
@@ -278,19 +345,19 @@ public static class BarcodeSvgWriter
         if (styled.LinearGradientLine is { } line)
         {
             svg.Append("<linearGradient id=\"").Append(id)
-               .Append("\" gradientUnits=\"userSpaceOnUse\" x1=\"").Append(Number(line.X1))
-               .Append("\" y1=\"").Append(Number(line.Y1))
-               .Append("\" x2=\"").Append(Number(line.X2))
-               .Append("\" y2=\"").Append(Number(line.Y2)).Append("\">");
+               .Append("\" gradientUnits=\"userSpaceOnUse\" x1=\"").AppendNumber(line.X1)
+               .Append("\" y1=\"").AppendNumber(line.Y1)
+               .Append("\" x2=\"").AppendNumber(line.X2)
+               .Append("\" y2=\"").AppendNumber(line.Y2).Append("\">");
             AppendStops(svg, gradient);
             svg.Append("</linearGradient>");
         }
         else if (styled.RadialGradient is { } radial)
         {
             svg.Append("<radialGradient id=\"").Append(id)
-               .Append("\" gradientUnits=\"userSpaceOnUse\" cx=\"").Append(Number(radial.Cx))
-               .Append("\" cy=\"").Append(Number(radial.Cy))
-               .Append("\" r=\"").Append(Number(radial.R)).Append("\">");
+               .Append("\" gradientUnits=\"userSpaceOnUse\" cx=\"").AppendNumber(radial.Cx)
+               .Append("\" cy=\"").AppendNumber(radial.Cy)
+               .Append("\" r=\"").AppendNumber(radial.R).Append("\">");
             AppendStops(svg, gradient);
             svg.Append("</radialGradient>");
         }
@@ -300,8 +367,8 @@ public static class BarcodeSvgWriter
 
     private static void AppendStops(StringBuilder svg, QrGradient gradient)
     {
-        svg.Append("<stop offset=\"0\" stop-color=\"").Append(Escape(gradient.StartColor))
-           .Append("\"/><stop offset=\"1\" stop-color=\"").Append(Escape(gradient.EndColor))
+        svg.Append("<stop offset=\"0\" stop-color=\"").Append(HexColor.Normalise(gradient.StartColor))
+           .Append("\"/><stop offset=\"1\" stop-color=\"").Append(HexColor.Normalise(gradient.EndColor))
            .Append("\"/>");
     }
 
@@ -330,18 +397,18 @@ public static class BarcodeSvgWriter
     private static void AppendHeader(StringBuilder svg, BarcodeLayout layout)
     {
         svg.Append("<svg xmlns=\"http://www.w3.org/2000/svg\" version=\"1.1\" width=\"")
-           .Append(Number(layout.Width)).Append("\" height=\"").Append(Number(layout.Height))
-           .Append("\" viewBox=\"0 0 ").Append(Number(layout.Width)).Append(' ')
-           .Append(Number(layout.Height)).Append("\">");
+           .AppendNumber(layout.Width).Append("\" height=\"").AppendNumber(layout.Height)
+           .Append("\" viewBox=\"0 0 ").AppendNumber(layout.Width).Append(' ')
+           .AppendNumber(layout.Height).Append("\">");
     }
 
     private static void AppendBackground(StringBuilder svg, BarcodeLayout layout, BarcodeRenderOptions o)
     {
         if (o.Background is not null)
         {
-            svg.Append("<rect width=\"").Append(Number(layout.Width))
-               .Append("\" height=\"").Append(Number(layout.Height))
-               .Append("\" fill=\"").Append(Escape(o.Background)).Append("\"/>");
+            svg.Append("<rect width=\"").AppendNumber(layout.Width)
+               .Append("\" height=\"").AppendNumber(layout.Height)
+               .Append("\" fill=\"").Append(HexColor.Normalise(o.Background)).Append("\"/>");
         }
     }
 
@@ -353,22 +420,65 @@ public static class BarcodeSvgWriter
 
         // The caption is centred under the symbol and sized to the caption band, so it scales
         // with the barcode rather than needing its own configuration.
-        svg.Append("<text x=\"").Append(Number(layout.Width / 2))
-           .Append("\" y=\"").Append(Number(layout.CaptionBaseline))
+        svg.Append("<text x=\"").AppendNumber(layout.Width / 2)
+           .Append("\" y=\"").AppendNumber(layout.CaptionBaseline)
            .Append("\" text-anchor=\"middle\" font-family=\"monospace\" font-size=\"")
-           .Append(Number(layout.CaptionFontSize))
-           .Append("\" fill=\"").Append(Escape(o.Foreground)).Append("\">")
-           .Append(Escape(pattern.Caption!))
-           .Append("</text>");
+           .AppendNumber(layout.CaptionFontSize)
+           .Append("\" fill=\"").Append(HexColor.Normalise(o.Foreground)).Append("\">");
+        AppendEscaped(svg, pattern.Caption!);
+        svg.Append("</text>");
     }
 
-    private static string Number(int value) => value.ToString(CultureInfo.InvariantCulture);
+    /// <summary>
+    /// Appends text escaped for an XML document. A character XML forbids even as an escape - most
+    /// control characters, and half a surrogate pair - becomes U+FFFD, so one odd character in a
+    /// caption cannot make the whole image unreadable.
+    /// </summary>
+    private static void AppendEscaped(StringBuilder svg, string value)
+    {
+        Span<char> pair = stackalloc char[2];
+        foreach (var rune in value.EnumerateRunes())   // yields U+FFFD for half a pair
+        {
+            _ = rune.Value switch
+            {
+                '&' => svg.Append("&amp;"),
+                '<' => svg.Append("&lt;"),
+                '>' => svg.Append("&gt;"),
+                '"' => svg.Append("&quot;"),
+                '\t' or '\n' or '\r' => svg.Append((char)rune.Value),
+                < 0x20 or 0xFFFE or 0xFFFF => svg.Append('\uFFFD'),
+                _ => svg.Append(pair[..rune.EncodeToUtf16(pair)]),
+            };
+        }
+    }
+}
 
-    private static string Number(double value) => value.ToString("0.##", CultureInfo.InvariantCulture);
+/// <summary>Number formatting that does not allocate a string for each of the thousands in a path.</summary>
+file static class SvgNumbers
+{
+    /// <summary>Appends a number to at most two decimal places, whatever the current culture.</summary>
+    public static StringBuilder AppendNumber(this StringBuilder svg, double value)
+    {
+        // Hundredths, rounded the way "0.##" rounds. .NET takes many times longer over that format than
+        // over an integer, so it is left with only the numbers this cannot be sure of: huge ones, and
+        // those so close to a half that scaling could have tipped them over.
+        var scaled = Math.Abs(value) * 100;
+        var hundredths = Math.Round(scaled);
+        if (!(scaled < int.MaxValue) || Math.Abs(scaled - hundredths) > 0.499999)
+            return svg.Append(value.ToString("0.##", CultureInfo.InvariantCulture));
 
-    private static string Escape(string value) => value
-        .Replace("&", "&amp;", StringComparison.Ordinal)
-        .Replace("<", "&lt;", StringComparison.Ordinal)
-        .Replace(">", "&gt;", StringComparison.Ordinal)
-        .Replace("\"", "&quot;", StringComparison.Ordinal);
+        var (whole, fraction) = Math.DivRem((int)hundredths, 100);
+        if (value < 0 && hundredths > 0)
+            svg.Append('-');
+
+        Span<char> digits = stackalloc char[10];
+        whole.TryFormat(digits, out var length, provider: CultureInfo.InvariantCulture);
+        svg.Append(digits[..length]);
+
+        if (fraction == 0)
+            return svg;
+
+        svg.Append('.').Append((char)('0' + (fraction / 10)));
+        return fraction % 10 == 0 ? svg : svg.Append((char)('0' + (fraction % 10)));
+    }
 }

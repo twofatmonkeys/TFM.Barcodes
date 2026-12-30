@@ -5,7 +5,8 @@ Repo level notes for anyone, human or agent, working in this repo.
 ## What this repo is
 
 `TFM.Barcodes`: barcode encoding for .NET with no dependencies at all. Code 128, Code 39, Code 93,
-EAN-13/8, UPC-A/E, Interleaved 2 of 5, ITF-14, Codabar and QR, plus SVG and PNG writers.
+EAN-13/8, UPC-A/E, Interleaved 2 of 5, ITF-14, Codabar, GS1-128 and QR, plus SVG and PNG writers.
+Targets .NET 8, 9, 10 and 11. Public on nuget.org.
 
 Follows the TFM NuGet package scaffold. The layout, the MSBuild property split, the version schema
 and the workflows are the shared TFM standard and are documented in `docs/`.
@@ -14,19 +15,22 @@ and the workflows are the shared TFM standard and are documented in `docs/`.
 
 | Piece | File(s) | Role |
 | --- | --- | --- |
-| Entry point | `src/TFM.Barcodes/Barcode.cs` | `Barcode.Encode(content, symbology, options)` is the one public gateway. |
-| Result | `BarcodePattern.cs` | Symbology-neutral module grid the writers consume. |
-| Options | `BarcodeOptions.cs` | Sizing, quiet zones, caption and QR styling knobs, validated up front. |
-| Error type | `BarcodeException.cs` | The only exception type callers see for encode failures. |
-| Symbologies | `Symbologies/` | One encoder per symbology (Code128, Code39, Code93, EanUpc, Itf, Codabar, Qr) plus the shared `LinearBuilder`. Internal where possible. |
-| Writers | `Rendering/` | `BarcodeSvgWriter` (vector) and `BarcodePngWriter` (1-bit paletted raster, hand-rolled PNG encoding), QR styling, caption fonts. |
+| Entry point | `src/TFM.Barcodes/Barcode.cs` | `Barcode.Encode` and `TryEncode` are the one public gateway. |
+| Result | `BarcodePattern.cs`, `ModuleBits.cs` | Symbology-neutral module grid the writers consume. Rows are packed 64 modules to a `ulong`, module 0 lowest; encoders build that form and writers scan it. |
+| Encoding options | `BarcodeOptions.cs` | Caption, quiet zone, optional checksum, wide ratio, QR level and version. |
+| Drawing options | `Rendering/BarcodeRenderOptions.cs`, `Rendering/QrStyleOptions.cs` | Sizing, colours and bearer bars; QR shapes, gradients and logo. Both validated up front, by both writers. |
+| Error type | `BarcodeException.cs` | Every encode failure, and every logo that cannot be decoded. Bad drawing options are `ArgumentException`s. |
+| Symbologies | `Symbologies/` | One static internal encoder per symbology family. `Gs1128Encoder` builds on `Code128Encoder`. QR is split into `QrEncoder` (bits and codewords), `ReedSolomon`, and `QrTemplate` (placement, masking and penalties, cached per version). |
+| Writers | `Rendering/` | `BarcodeSvgWriter` and `BarcodePngWriter` share `BarcodeLayout` and `QrStyledLayout`, so they draw the same picture. `QrStyleRasterizer` paints styled symbols; `PngDecoder` reads logos and treats them as untrusted. |
+| Benchmarks | `benchmarks/` | BenchmarkDotNet against other libraries. Not in the solution; see below. |
 
 The shipped package has zero `PackageReference`s. Keep it that way: the empty dependency list is a
 feature of the package, not an accident.
 
 `tests/TFM.Barcodes.Tests` verifies encoders against golden vectors and the specifications'
 mathematics, round-trips through hand-written decoders, and cross-checks against ZXing.Net as an
-independent implementation. The PNG writer is verified by decoding its own output, CRCs and zlib
+independent implementation. `PublicSurfaceTests` pins every public member: change it only on purpose,
+because nothing can be taken away again within a major version. The PNG writer is verified by decoding its own output, CRCs and zlib
 framing included. No symbol has been read by a physical scanner; conformance is what is covered.
 
 ## Build and test
@@ -46,10 +50,16 @@ Warnings become errors only when `ContinuousIntegrationBuild=true`. To reproduce
 dotnet build --configuration Release -p:ContinuousIntegrationBuild=true
 ```
 
+The benchmarks are deliberately **not** in `TFM.Barcodes.slnx`: they reference other people's
+packages, and an advisory against one of those must not be able to fail a build or a release. Build
+and run them on their own, with nothing else running. `docs/benchmarks.md` has the commands and the
+last results; update it when a change moves them.
+
 ## Hosting
 
 The repo lives on Forgejo (`git.twofatmonkeys.com`), where CI runs and releases are cut, and
-publishes to the private TwoFatMonkeys Forgejo feed. Forgejo requires sign-in for everything, so
+publishes to nuget.org and the private TwoFatMonkeys Forgejo feed. **Every push to `master` publishes
+a permanent public version.** Forgejo requires sign-in for everything, so
 Forgejo push-mirrors every branch and tag to the public `github.com/twofatmonkeys/TFM.Barcodes`.
 `RepositoryUrl`, the README links and SourceLink all point at GitHub so anyone can reach the
 source.
@@ -58,7 +68,8 @@ source.
 
 - **Push to Forgejo only, never to GitHub.** The GitHub repo is a mirror: each sync overwrites its
   branches and tags with Forgejo's, so a commit pushed straight to GitHub is lost. Its Actions are
-  off, so nothing there builds or publishes.- **Do not move a shared property into a csproj.** The three level props split (repo, `src`,
+  off, so nothing there builds or publishes.
+- **Do not move a shared property into a csproj.** The three level props split (repo, `src`,
   `tests`) is the standard. A csproj carries package identity, description, tags, dependencies
   and nothing else.
 - **Do not hardcode a version anywhere.** `VersionMajor` in `Directory.Build.props` is the only
@@ -67,6 +78,8 @@ source.
   package repos and are updated by copying from the scaffold. Repo settings
   (`PublishToNuGetOrg`, `VersionMajor`, `TargetFrameworks`) live in `Directory.Build.props` and
   the workflows read them at run time.
+- **Check a specification table against a third party, not by eye.** The test decoders use the same
+  tables as the encoders, so they agree about a wrong entry. Twice now only ZXing has caught one.
 - **Cover the failure paths in tests**, not only the happy one: invalid content per symbology,
   boundary lengths, check digit rejection, options that should be rejected up front.
 - **Update this file and `docs/` in the same commit** as any change to the layout or the public

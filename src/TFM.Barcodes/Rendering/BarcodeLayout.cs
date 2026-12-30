@@ -6,34 +6,37 @@ namespace TFM.Barcodes;
 /// </summary>
 internal sealed class BarcodeLayout
 {
-    private readonly BarcodePattern _pattern;
-    private readonly BarcodeRenderOptions _options;
-    private readonly int _quietZone;
+    /// <summary>GS1's minimum thickness for a bearer bar, in modules.</summary>
+    private const int BearerBarModules = 2;
 
+    /// <exception cref="ArgumentOutOfRangeException">The image would be too large to describe.</exception>
     public BarcodeLayout(BarcodePattern pattern, BarcodeRenderOptions options)
     {
-        _pattern = pattern;
-        _options = options;
-        _quietZone = options.IncludeQuietZone ? pattern.QuietZoneModules : 0;
+        var quietZone = options.IncludeQuietZone ? pattern.QuietZoneModules : 0;
+        long module = options.ModuleSize;
+        var width = (pattern.ModuleCount + (quietZone * 2L)) * module;
+        ThrowIfTooLarge(width, nameof(options.ModuleSize), options.ModuleSize);
 
-        var module = options.ModuleSize;
+        // A symbol is at least three modules wide, so nothing below overflows now the width has fitted.
+        Width = (int)width;
+        Module = options.ModuleSize;
+        QuietZone = quietZone * Module;
+        BearerBarHeight = options.IncludeBearerBars && pattern.Symbology == BarcodeSymbology.Itf14
+            ? BearerBarModules * Module
+            : 0;
+        BarsTop = QuietZone + BearerBarHeight;
+        RowHeight = pattern.IsMatrix ? Module : options.BarHeight;
 
-        Width = (pattern.ModuleCount + (_quietZone * 2)) * module;
-
-        HasCaption = options.IncludeCaption && !string.IsNullOrEmpty(pattern.Caption);
+        var symbolHeight = (BarsTop * 2L) + ((long)RowHeight * pattern.RowCount);
 
         // The caption band is proportional to the module size so it scales with the symbol.
-        CaptionFontSize = HasCaption ? Math.Max(module * 3, 8) : 0;
-        var captionBand = HasCaption ? CaptionFontSize + (CaptionFontSize / 2) : 0;
+        HasCaption = options.IncludeCaption && !string.IsNullOrEmpty(pattern.Caption);
+        CaptionFontSize = HasCaption ? Math.Max(Module * 3, 8) : 0;
+        var height = symbolHeight + CaptionFontSize + (CaptionFontSize / 2);
+        ThrowIfTooLarge(height, nameof(options.BarHeight), options.BarHeight);
 
-        SymbolHeight = pattern.IsMatrix
-            ? (pattern.RowCount + (_quietZone * 2)) * module
-            : (_quietZone * module * 2) + options.BarHeight;
-
-        Height = SymbolHeight + captionBand;
-
-        // Sit the baseline just under the symbol, leaving room for descenders below it.
-        CaptionBaseline = SymbolHeight + CaptionFontSize;
+        SymbolHeight = (int)symbolHeight;
+        Height = (int)height;
     }
 
     public int Width { get; }
@@ -43,46 +46,35 @@ internal sealed class BarcodeLayout
     /// <summary>Height of the symbol itself, quiet zone included, caption excluded.</summary>
     public int SymbolHeight { get; }
 
+    /// <summary>Device units per module.</summary>
+    public int Module { get; }
+
+    /// <summary>Thickness of the quiet zone, in device units. Also where the first module starts.</summary>
+    public int QuietZone { get; }
+
+    /// <summary>
+    /// Thickness of the bearer bars, or 0 for none. One sits directly above the bars and one directly
+    /// below, each the full width of the image.
+    /// </summary>
+    public int BearerBarHeight { get; }
+
+    /// <summary>Where the first row of modules starts.</summary>
+    public int BarsTop { get; }
+
+    /// <summary>Height of one row of modules: the bars of a linear symbol, or one module of a matrix.</summary>
+    public int RowHeight { get; }
+
     public bool HasCaption { get; }
 
     public int CaptionFontSize { get; }
 
-    public int CaptionBaseline { get; }
+    /// <summary>Just under the symbol, leaving room for descenders below it.</summary>
+    public int CaptionBaseline => SymbolHeight + CaptionFontSize;
 
-    /// <summary>
-    /// The dark rectangles, merging horizontally adjacent modules into single runs. A linear
-    /// symbology yields one run per bar; a matrix yields one per horizontal dark run per row.
-    /// </summary>
-    public IEnumerable<DarkRun> DarkRuns()
+    private static void ThrowIfTooLarge(long length, string paramName, int value)
     {
-        var module = _options.ModuleSize;
-        var offset = _quietZone * module;
-
-        for (var row = 0; row < _pattern.RowCount; row++)
-        {
-            var y = _pattern.IsMatrix ? offset + (row * module) : offset;
-            var height = _pattern.IsMatrix ? module : _options.BarHeight;
-
-            var column = 0;
-            while (column < _pattern.ModuleCount)
-            {
-                if (!_pattern[column, row])
-                {
-                    column++;
-                    continue;
-                }
-
-                var run = 1;
-                while (column + run < _pattern.ModuleCount && _pattern[column + run, row])
-                    run++;
-
-                yield return new DarkRun(
-                    offset + (column * module), y, run * module, height);
-
-                column += run;
-            }
-        }
+        if (length > int.MaxValue)
+            throw new ArgumentOutOfRangeException(paramName, value,
+                $"The image would be {length} units across, which is too large to draw.");
     }
-
-    internal readonly record struct DarkRun(int X, int Y, int Width, int Height);
 }

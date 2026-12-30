@@ -112,8 +112,8 @@ internal static class PngReader
     }
 
     /// <summary>
-    /// Reads the 8-bit truecolor files the styled QR path produces - colour type 2 or 6, filter 0
-    /// only, so any writer drift shows up as a failure here.
+    /// Reads the 8-bit files the styled QR path produces - palette, RGB or RGBA, filter 0 only, so
+    /// any writer drift shows up as a failure here.
     /// </summary>
     public static RgbaPixels ReadRgba(byte[] png)
     {
@@ -125,10 +125,12 @@ internal static class PngReader
         var bitDepth = ihdr[8];
         var colourType = ihdr[9];
 
-        if (bitDepth != 8 || (colourType != 2 && colourType != 6))
-            throw new FormatException($"Expected an 8-bit truecolor PNG, got depth {bitDepth} type {colourType}.");
+        if (bitDepth != 8 || colourType is not (2 or 3 or 6))
+            throw new FormatException($"Expected an 8-bit palette, RGB or RGBA PNG, got depth {bitDepth} type {colourType}.");
 
-        var channels = colourType == 2 ? 3 : 4;
+        var channels = colourType switch { 2 => 3, 3 => 1, _ => 4 };
+        var palette = chunks.SingleOrDefault(c => c.Type == "PLTE")?.Data ?? [];
+        var alphas = chunks.SingleOrDefault(c => c.Type == "tRNS")?.Data ?? [];
         var compressed = chunks.Where(c => c.Type == "IDAT").SelectMany(c => c.Data).ToArray();
         var raw = Inflate(compressed);
 
@@ -150,6 +152,15 @@ internal static class PngReader
             {
                 var s = lineStart + 1 + (x * channels);
                 var d = ((y * width) + x) * 4;
+
+                if (colourType == 3)
+                {
+                    int index = raw[s];
+                    palette.AsSpan(index * 3, 3).CopyTo(rgba.AsSpan(d));
+                    rgba[d + 3] = index < alphas.Length ? alphas[index] : (byte)255;
+                    continue;
+                }
+
                 rgba[d] = raw[s];
                 rgba[d + 1] = raw[s + 1];
                 rgba[d + 2] = raw[s + 2];
@@ -204,7 +215,7 @@ internal static class PngReader
         return table;
     }
 
-    private static uint Crc32(ReadOnlySpan<byte> data)
+    internal static uint Crc32(ReadOnlySpan<byte> data)
     {
         var crc = 0xFFFFFFFFu;
         foreach (var b in data)

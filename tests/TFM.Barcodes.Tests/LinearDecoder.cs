@@ -75,7 +75,8 @@ internal static class LinearDecoder
         "211214", "211232", "233111",
     ];
 
-    public static string DecodeCode128(BarcodePattern pattern)
+    /// <summary>The symbol values from start character to stop, the checksum proven right.</summary>
+    internal static List<int> Code128SymbolValues(BarcodePattern pattern)
     {
         var runs = Runs(pattern.ToModuleString());
 
@@ -98,13 +99,29 @@ internal static class LinearDecoder
             throw new FormatException("Code 128 does not end with the stop symbol.");
 
         // Verify the modulo-103 checksum from the decoded values rather than trusting it.
-        var checksum = values[0];
+        var checksum = (long)values[0];
         for (var i = 1; i < values.Count - 2; i++)
-            checksum += values[i] * i;
+            checksum += (long)values[i] * i;
 
         if (checksum % 103 != values[^2])
             throw new FormatException(
                 $"Code 128 checksum is wrong: computed {checksum % 103}, symbol carries {values[^2]}.");
+
+        return values;
+    }
+
+    /// <summary>
+    /// Decodes Code 128 or GS1-128. The Function 1 that makes a symbol GS1-128 is required or refused
+    /// to match the symbology, and any later one comes back as the group separator a scanner sends.
+    /// </summary>
+    public static string DecodeCode128(BarcodePattern pattern)
+    {
+        const int Fnc1 = 102;
+
+        var values = Code128SymbolValues(pattern);
+        var isGs1 = pattern.Symbology == BarcodeSymbology.Gs1128;
+        if (isGs1 != (values[1] == Fnc1))
+            throw new FormatException("Only GS1-128 has Function 1 straight after its start character.");
 
         var subset = values[0] switch
         {
@@ -115,9 +132,15 @@ internal static class LinearDecoder
         };
 
         var text = new StringBuilder();
-        for (var i = 1; i < values.Count - 2; i++)
+        for (var i = isGs1 ? 2 : 1; i < values.Count - 2; i++)
         {
             var value = values[i];
+
+            if (value == Fnc1)
+            {
+                text.Append(isGs1 ? '\u001D' : throw new FormatException("Function 1 in plain Code 128."));
+                continue;
+            }
 
             if (value is 99 or 100 or 101 && !(subset == 'C' && value == 99))
             {
@@ -193,19 +216,19 @@ internal static class LinearDecoder
         return text.ToString();
     }
 
-    /// <summary>Reads a run of elements back as narrow/wide, rejecting anything not 1 or 2 modules.</summary>
+    /// <summary>
+    /// Reads a run of elements back as narrow/wide: 1 module for narrow, and 2 or 3 for wide. The
+    /// whole symbol must use the same width for every wide element.
+    /// </summary>
     private static string Widths(List<int> runs, int start, int count)
     {
+        var wide = runs.Max();
         var key = new StringBuilder(count);
         for (var i = 0; i < count; i++)
         {
-            key.Append(runs[start + i] switch
-            {
-                1 => 'n',
-                2 => 'w',
-                _ => throw new FormatException(
-                    $"Element at run {start + i} is {runs[start + i]} modules; a 2:1 symbology allows only 1 or 2."),
-            });
+            var run = runs[start + i];
+            key.Append(run == 1 ? 'n' : run == wide && wide <= 3 ? 'w' : throw new FormatException(
+                $"Element at run {start + i} is {run} modules, in a symbol whose wide elements are {wide}."));
         }
         return key.ToString();
     }
@@ -531,7 +554,7 @@ internal static class LinearDecoder
                 throw new FormatException("ITF start pattern is not four narrow elements.");
         }
 
-        if (runs[^3] != 2 || runs[^2] != 1 || runs[^1] != 1)
+        if (Widths(runs, runs.Count - 3, 3) != "wnn")
             throw new FormatException("ITF stop pattern is not wide-narrow-narrow.");
 
         var pairs = (runs.Count - 7) / 10;
@@ -539,29 +562,13 @@ internal static class LinearDecoder
 
         for (var p = 0; p < pairs; p++)
         {
-            var bars = new StringBuilder(5);
-            var spaces = new StringBuilder(5);
-
-            for (var element = 0; element < 5; element++)
-            {
-                var index = 4 + (p * 10) + (element * 2);
-                bars.Append(Width(runs[index]));
-                spaces.Append(Width(runs[index + 1]));
-            }
-
-            digits.Append(LookupItf(bars.ToString()));
-            digits.Append(LookupItf(spaces.ToString()));
+            var elements = Widths(runs, 4 + (p * 10), 10);
+            digits.Append(LookupItf(string.Concat(elements.Where((_, i) => i % 2 == 0))));
+            digits.Append(LookupItf(string.Concat(elements.Where((_, i) => i % 2 == 1))));
         }
 
         return digits.ToString();
     }
-
-    private static char Width(int run) => run switch
-    {
-        1 => 'n',
-        2 => 'w',
-        _ => throw new FormatException($"ITF element is {run} modules; only 1 or 2 are allowed."),
-    };
 
     private static char LookupItf(string key)
     {
@@ -610,7 +617,7 @@ internal static class LinearDecoder
     /// <summary>Decodes whichever linear symbology the pattern carries.</summary>
     public static string Decode(BarcodePattern pattern) => pattern.Symbology switch
     {
-        BarcodeSymbology.Code128 => DecodeCode128(pattern),
+        BarcodeSymbology.Code128 or BarcodeSymbology.Gs1128 => DecodeCode128(pattern),
         BarcodeSymbology.Code39 => DecodeCode39(pattern),
         BarcodeSymbology.Code93 => DecodeCode93(pattern),
         BarcodeSymbology.Ean13 or BarcodeSymbology.Ean8

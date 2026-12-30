@@ -70,7 +70,8 @@ If you find yourself copying a property between two csproj files, it belongs one
 
 ## Multi-targeting
 
-`net8.0;net10.0`. Package references are pinned per target framework:
+`net8.0;net10.0` is the TFM default. This repo targets `net8.0;net9.0;net10.0;net11.0`, the same as
+`TFM.Imaging`. Package references are pinned per target framework:
 
 ```xml
 <PackageReference Include="Microsoft.Extensions.Http" Version="8.0.1" Condition="'$(TargetFramework)' == 'net8.0'" />

@@ -15,7 +15,7 @@ public sealed class BarcodeRenderOptions
 
     /// <summary>
     /// Height of the bars, in device units, for linear symbologies. Ignored for matrix symbols,
-    /// which are always square. Excludes the caption band.
+    /// which are always square. Excludes the caption band and any bearer bars.
     /// </summary>
     public int BarHeight { get; init; } = 60;
 
@@ -31,11 +31,19 @@ public sealed class BarcodeRenderOptions
     /// </summary>
     public bool IncludeCaption { get; init; } = true;
 
-    /// <summary>Bar colour as a CSS hex string. Dark on light is what scanners expect.</summary>
+    /// <summary>
+    /// Whether ITF-14 is drawn with bearer bars: a bar two modules thick above and below the symbol,
+    /// which stops a scan line that drifts off the top or bottom from reading a shorter number. GS1
+    /// requires them wherever they can be printed. Makes the image four modules taller. Ignored for
+    /// every other symbology.
+    /// </summary>
+    public bool IncludeBearerBars { get; init; } = true;
+
+    /// <summary>Bar colour, as "#RRGGBB" or "#RGB", with or without the "#". Dark on light is what scanners expect.</summary>
     public string Foreground { get; init; } = "#000000";
 
     /// <summary>
-    /// Background colour as a CSS hex string, or null for no background at all (a transparent PNG,
+    /// Background colour in the same form as <see cref="Foreground"/>, or null for no background at all (a transparent PNG,
     /// or an SVG with no backing rectangle).
     /// </summary>
     public string? Background { get; init; } = "#FFFFFF";
@@ -58,6 +66,10 @@ public sealed class BarcodeRenderOptions
         if (BarHeight < 1)
             throw new ArgumentOutOfRangeException(nameof(BarHeight), BarHeight,
                 "Bar height must be at least 1 device unit.");
+
+        HexColor.Parse(Foreground, nameof(Foreground));
+        if (Background is not null)
+            HexColor.Parse(Background, nameof(Background));
 
         QrStyle?.Validate();
     }

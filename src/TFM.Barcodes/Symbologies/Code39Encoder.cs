@@ -2,10 +2,10 @@ namespace TFM.Barcodes.Symbologies;
 
 /// <summary>
 /// Code 39. Each character is nine elements - five bars and four spaces - of which exactly three
-/// are wide, which is where the name comes from. Wide elements are drawn at 2:1 here (the
-/// specification allows 2:1 to 3:1; 2:1 is the narrowest and so the most compact).
+/// are wide, which is where the name comes from. Wide elements are drawn at 2:1 unless
+/// <see cref="BarcodeOptions.WideRatio"/> says otherwise (the specification allows 2:1 to 3:1).
 /// </summary>
-internal sealed class Code39Encoder : ISymbologyEncoder
+internal static class Code39Encoder
 {
     /// <summary>
     /// The character set, indexed by symbol value. The modulo-43 check character uses these same
@@ -17,7 +17,7 @@ internal sealed class Code39Encoder : ISymbologyEncoder
     /// Element widths per character, narrow (n) or wide (w), alternating bar/space starting with a
     /// bar. Nine elements each, in the same order as <see cref="Alphabet"/>.
     /// </summary>
-    private static readonly string[] Patterns =
+    private static readonly ModuleSequence[][] Patterns = ModuleSequence.AllFromElements(
     [
         "nnnwwnwnn", "wnnwnnnnw", "nnwwnnnnw", "wnwwnnnnn", "nnnwwnnnw",
         "wnnwwnnnn", "nnwwwnnnn", "nnnwnnwnw", "wnnwnnwnn", "nnwwnnwnn",
@@ -28,14 +28,18 @@ internal sealed class Code39Encoder : ISymbologyEncoder
         "wwnnnnnnw", "nwwnnnnnw", "wwwnnnnnn", "nwnnwnnnw", "wwnnwnnnn",
         "nwwnwnnnn", "nwnnnnwnw", "wwnnnnwnn", "nwwnnnwnn", "nwnwnwnnn",
         "nwnwnnnwn", "nwnnnwnwn", "nnnwnwnwn",
-    ];
+        "nwnnwnwnn",
+    ]);
 
-    /// <summary>The start and stop character, '*'. Not part of the encodable alphabet.</summary>
-    private const string Guard = "nwnnwnwnn";
+    /// <summary>
+    /// The start and stop character, '*', the last entry in <see cref="Patterns"/>. Not part of the
+    /// encodable alphabet.
+    /// </summary>
+    private const int Guard = 43;
 
     private const int QuietZone = 10;
 
-    public BarcodePattern Encode(string value, BarcodeOptions options)
+    public static BarcodePattern Encode(string value, BarcodeOptions options)
     {
         if (string.IsNullOrEmpty(value))
             throw new BarcodeException("Code 39 cannot encode an empty value.");
@@ -58,31 +62,25 @@ internal sealed class Code39Encoder : ISymbologyEncoder
             payload += Alphabet[sum % 43];
         }
 
-        var builder = new LinearBuilder();
-        AppendCharacter(builder, Guard);
+        // Three wide elements and six narrow, then the gap.
+        var ratio = options.WideRatio ?? 2;
+        var patterns = Patterns[ratio];
+        var builder = new LinearBuilder((payload.Length + 2) * (7 + (3 * ratio)));
+
+        builder.Add(patterns[Guard]);
+        builder.AddGap();
 
         foreach (var c in payload)
         {
-            builder.AddRun(dark: false, length: 1);            // the inter-character gap
-            AppendCharacter(builder, Patterns[Alphabet.IndexOf(c)]);
+            builder.Add(patterns[Alphabet.IndexOf(c)]);
+            builder.AddGap();
         }
 
-        builder.AddRun(dark: false, length: 1);
-        AppendCharacter(builder, Guard);
+        builder.Add(patterns[Guard]);
 
         // Code 39 is conventionally captioned with the asterisks that delimit it.
         var caption = options.IncludeCaption == true ? $"*{payload}*" : null;
         return builder.Build(BarcodeSymbology.Code39, payload, caption,
             options.QuietZoneModules ?? QuietZone);
-    }
-
-    private static void AppendCharacter(LinearBuilder builder, string pattern)
-    {
-        var dark = true;
-        foreach (var element in pattern)
-        {
-            builder.AddRun(dark, element == 'w' ? 2 : 1);
-            dark = !dark;
-        }
     }
 }

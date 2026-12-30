@@ -1,7 +1,7 @@
 namespace TFM.Barcodes.Symbologies;
 
 /// <summary>
-/// Code 128, auto-switching between subsets A, B and C.
+/// Code 128, auto-switching between subsets A, B and C, and the symbol layer beneath GS1-128.
 /// </summary>
 /// <remarks>
 /// Subset C packs two digits into one symbol, so switching into it for a long numeric run roughly
@@ -9,13 +9,13 @@ namespace TFM.Barcodes.Symbologies;
 /// Annex B: use C whenever six or more digits run together (four at the very start or end), and
 /// otherwise pick A or B by whether the next non-shared character is a control character.
 /// </remarks>
-internal sealed class Code128Encoder : ISymbologyEncoder
+internal static class Code128Encoder
 {
     /// <summary>
     /// The Code 128 width table: values 0-106, each six digits of alternating bar/space widths.
     /// The row index IS the symbol value, so the order is load-bearing.
     /// </summary>
-    private static readonly string[] Patterns =
+    private static readonly ModuleSequence[] Patterns = ModuleSequence.AllFromRuns(
     [
         "212222", "222122", "222221", "121223", "121322", "131222", "122213", "122312",
         "132212", "221213", "221312", "231212", "112232", "122132", "122231", "113222",
@@ -31,7 +31,7 @@ internal sealed class Code128Encoder : ISymbologyEncoder
         "421211", "212141", "214121", "412121", "111143", "111341", "131141", "114113",
         "114311", "411113", "411311", "113141", "114131", "311141", "411131", "211412",
         "211214", "211232", "233111",
-    ];
+    ]);
 
     private const int CodeC = 99;
     private const int CodeB = 100;
@@ -40,10 +40,14 @@ internal sealed class Code128Encoder : ISymbologyEncoder
     private const int StartB = 104;
     private const int StartC = 105;
     private const int Stop = 106;
+    private const int Fnc1Value = 102;   // the same in all three subsets
 
-    private const int QuietZone = 10;   // the specification's minimum
+    /// <summary>Stands for Function 1 in data passed to <see cref="Build"/>. Outside ASCII, so no caller can type it.</summary>
+    internal const char Fnc1 = '\u0100';
 
-    public BarcodePattern Encode(string value, BarcodeOptions options)
+    internal const int QuietZone = 10;   // the specification's minimum
+
+    public static BarcodePattern Encode(string value, BarcodeOptions options)
     {
         if (string.IsNullOrEmpty(value))
             throw new BarcodeException("Code 128 cannot encode an empty value.");
@@ -55,113 +59,128 @@ internal sealed class Code128Encoder : ISymbologyEncoder
                     $"Code 128 cannot encode '{value[i]}' at index {i}: only ASCII 0-127 is representable.");
         }
 
-        var values = BuildSymbolValues(value);
-
-        // Modulo-103 checksum: the start value plus each subsequent value weighted by its position.
-        var checksum = values[0];
-        for (var i = 1; i < values.Count; i++)
-            checksum += values[i] * i;
-        values.Add(checksum % 103);
-        values.Add(Stop);
-
-        var builder = new LinearBuilder();
-        foreach (var symbol in values)
-            builder.AddRuns(Patterns[symbol]);
-
-        // The stop pattern carries a final two-module bar beyond its six runs.
-        builder.AddRun(dark: true, length: 2);
-
         var caption = options.IncludeCaption == true ? value : null;
-        return builder.Build(BarcodeSymbology.Code128, value, caption,
-            options.QuietZoneModules ?? QuietZone);
+        return Build(value, BarcodeSymbology.Code128, value, caption, options.QuietZoneModules ?? QuietZone);
     }
 
-    /// <summary>Chooses subsets and emits the symbol values for the data, without checksum or stop.</summary>
-    private static List<int> BuildSymbolValues(string value)
+    /// <summary>
+    /// Encodes data already known to be ASCII, plus <see cref="Fnc1"/> where Function 1 belongs.
+    /// </summary>
+    internal static BarcodePattern Build(ReadOnlySpan<char> data, BarcodeSymbology symbology, string value,
+        string? caption, int quietZone)
     {
-        var values = new List<int>(value.Length + 4);
+        // Start, checksum and stop on top of the data. Subset switches can need more, and the
+        // builder grows if they do.
+        var symbols = new SymbolWriter((data.Length + 4) * 11);
 
         // Pick the starting subset from what the data begins with.
-        var subset = ChooseStartSubset(value);
-        values.Add(subset switch { 'A' => StartA, 'B' => StartB, _ => StartC });
+        var leading = data[0] == Fnc1 ? data[1..] : data;
+        var subset = ChooseStartSubset(leading);
+        symbols.Add(subset switch { 'A' => StartA, 'B' => StartB, _ => StartC });
 
         var index = 0;
-        while (index < value.Length)
+        var digitsEnd = 0;   // end of the digit run last measured, so no run is scanned twice
+
+        while (index < data.Length)
         {
+            var c = data[index];
+            if (c == Fnc1)
+            {
+                symbols.Add(Fnc1Value);
+                index++;
+                continue;
+            }
+
+            if (index >= digitsEnd)
+                digitsEnd = index + DigitsAt(data[index..]);
+            var digits = digitsEnd - index;
+
             if (subset == 'C')
             {
-                if (DigitsAt(value, index) >= 2)
+                if (digits >= 2)
                 {
-                    values.Add(((value[index] - '0') * 10) + (value[index + 1] - '0'));
+                    symbols.Add(((c - '0') * 10) + (data[index + 1] - '0'));
                     index += 2;
                     continue;
                 }
 
                 // Out of digit pairs: fall back to whichever of A or B suits what follows.
-                subset = SubsetFor(value[index]);
-                values.Add(subset == 'A' ? CodeA : CodeB);
+                subset = SubsetFor(c);
+                symbols.Add(subset == 'A' ? CodeA : CodeB);
                 continue;
             }
 
-            if (ShouldSwitchToC(value, index))
+            if (WorthSwitchingToC(digits, reachesEnd: digitsEnd == data.Length))
             {
                 subset = 'C';
-                values.Add(CodeC);
+                symbols.Add(CodeC);
                 continue;
             }
 
-            var c = value[index];
             if (!FitsSubset(c, subset))
             {
                 subset = subset == 'A' ? 'B' : 'A';
-                values.Add(subset == 'A' ? CodeA : CodeB);
+                symbols.Add(subset == 'A' ? CodeA : CodeB);
                 continue;
             }
 
-            values.Add(SymbolValue(c, subset));
+            symbols.Add(SymbolValue(c, subset));
             index++;
         }
 
-        return values;
+        return symbols.Finish().Build(symbology, value, caption, quietZone);
     }
 
-    private static char ChooseStartSubset(string value)
+    /// <summary>Draws symbols while keeping the modulo-103 checksum over them.</summary>
+    private ref struct SymbolWriter(int expectedModules)
+    {
+        private LinearBuilder _builder = new(expectedModules);
+        private int _checksum;
+        private int _count;
+
+        public void Add(int symbol)
+        {
+            _builder.Add(Patterns[symbol]);
+
+            // The start symbol and the one after it both weigh 1. Reducing as it goes keeps the sum
+            // small however long the value is.
+            var weight = _count == 0 ? 1 : _count % 103;
+            _checksum = (_checksum + (symbol * weight)) % 103;
+            _count++;
+        }
+
+        public LinearBuilder Finish()
+        {
+            _builder.Add(Patterns[_checksum]);
+            _builder.Add(Patterns[Stop]);
+
+            // The stop pattern carries a final two-module bar beyond its six runs.
+            _builder.Add(new ModuleSequence(0b11, 2));
+            return _builder;
+        }
+    }
+
+    private static char ChooseStartSubset(ReadOnlySpan<char> data)
     {
         // Four or more leading digits (or an all-digit value) is worth starting in C.
-        var digits = DigitsAt(value, 0);
-        if (digits >= 4 || (digits == value.Length && digits >= 2 && digits % 2 == 0))
+        var digits = DigitsAt(data);
+        if (digits >= 4 || (digits == data.Length && digits == 2))
             return 'C';
 
-        return SubsetFor(value[0]);
+        return SubsetFor(data[0]);
     }
 
     /// <summary>
-    /// The Annex B rule: six digits mid-string, or four when the run reaches the end of the value.
-    /// A run has to be even to be worth entering C, since C consumes digits in pairs.
+    /// The Annex B rule: six digits mid-value, or four when the run reaches the end of it. An odd
+    /// run waits one character, since C consumes digits in pairs and would leave one stray.
     /// </summary>
-    private static bool ShouldSwitchToC(string value, int index)
+    private static bool WorthSwitchingToC(int digits, bool reachesEnd) =>
+        digits % 2 == 0 && digits >= (reachesEnd ? 4 : 6);
+
+    private static int DigitsAt(ReadOnlySpan<char> data)
     {
-        var digits = DigitsAt(value, index);
-        if (digits < 4)
-            return false;
-
-        var reachesEnd = index + digits == value.Length;
-        var threshold = reachesEnd ? 4 : 6;
-
-        if (digits < threshold)
-            return false;
-
-        // An odd run entered at this position would leave a stray digit; start one later instead,
-        // which the next iteration will find as an even run.
-        return digits % 2 == 0;
-    }
-
-    private static int DigitsAt(string value, int index)
-    {
-        var count = 0;
-        while (index + count < value.Length && char.IsAsciiDigit(value[index + count]))
-            count++;
-        return count;
+        var count = data.IndexOfAnyExceptInRange('0', '9');
+        return count < 0 ? data.Length : count;
     }
 
     /// <summary>Which of A or B a character needs, when it is not in the shared range.</summary>
